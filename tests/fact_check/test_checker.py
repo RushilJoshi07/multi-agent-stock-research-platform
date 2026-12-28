@@ -471,3 +471,65 @@ def test_a_list_bullet_is_not_a_minus_sign():
 
 def test_subtraction_is_not_a_negative_number():
     assert scan_for_unreferenced_numbers("3 - 0.941", _sharpe(0.941), {3.0}) == []
+
+
+# ---------------------------------------------------------------------------
+# Prose rule: the stored value, rounded half-up (ties away from zero) to the decimals the
+# prose number is written with, must equal it. Applies to claims, allowed values and the
+# prediction hint.
+# ---------------------------------------------------------------------------
+
+
+def _passes(text: str, stored: float) -> bool:
+    claims = [Claim(statement="x", tool_call_trace_id=1, metric="sharpe_ratio", value=stored)]
+    return scan_for_unreferenced_numbers(text, claims, allowed=set()) == []
+
+
+def test_prose_rounded_correctly_passes_and_any_other_rounding_fails():
+    for text in ("0.7", "0.65", "0.652", "0.6519", "0.65190"):
+        assert _passes(f"Sharpe was {text}.", 0.6519), text
+    for text in ("0.66", "0.64", "0.651", "0.6520"):
+        assert not _passes(f"Sharpe was {text}.", 0.6519), text
+
+
+def test_a_prose_p_value_cannot_cross_the_line():
+    """Under the old flat 0.01 tolerance "0.045" passed against 0.054."""
+    assert not _passes("p = 0.045", 0.054)
+    assert _passes("p = 0.05", 0.054)
+    assert _passes("p = 0.054", 0.054)
+
+
+def test_prose_more_precise_than_the_source_fails():
+    assert not _passes("Sharpe was 0.7712.", 0.771)
+
+
+def test_exact_halves_round_away_from_zero():
+    assert _passes("0.13", 0.125) and not _passes("0.12", 0.125)
+    assert _passes("-0.13", -0.125) and not _passes("-0.12", -0.125)
+    # round(2.675, 2) is 2.67 on the binary float; the rule rounds the decimal form.
+    assert _passes("2.68", 2.675) and not _passes("2.67", 2.675)
+
+
+def test_integers_in_prose_round_the_same_way():
+    assert _passes("73 trades", 73.4) and not _passes("73 trades", 73.6)
+    assert _passes("1,234 trades", 1234)
+
+
+def test_allowed_values_use_the_same_rule():
+    assert scan_for_unreferenced_numbers("p < 0.013", [], allowed={0.0125}) == []
+    assert scan_for_unreferenced_numbers("p < 0.012", [], allowed={0.0125}) != []
+
+
+def test_unusual_allowed_values_never_match_and_never_crash():
+    for weird in (math.nan, math.inf, 1e30):
+        assert scan_for_unreferenced_numbers("It was 1.", [], allowed={weird}) == [
+            "narrative contains '1', which matches no validated claim"
+        ], weird
+
+
+def test_the_prediction_hint_uses_the_same_rule():
+    condition = FalsificationCondition(metric="sharpe_ratio", comparison="less_than", threshold=0.0)
+    errors = scan_for_unreferenced_numbers(
+        "Below the required 0.50.", [], set(), prediction="Sharpe (> 0.5)", condition=condition
+    )
+    assert len(errors) == 1 and "pre-testing prediction" in errors[0]

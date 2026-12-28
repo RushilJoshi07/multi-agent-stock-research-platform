@@ -1,16 +1,18 @@
 """The number checker: Sacred Gate 2 (no invented numbers), in code.
 
 Extracted from the old project's src/agentic_core/verdict.py at 73ae58e: `validate_claims`,
-`scan_for_unreferenced_numbers` and their helpers, with the same logic and tolerances. The
-verdict flow around them (status decision, prompts, caveats, database writes) was left behind.
+`scan_for_unreferenced_numbers` and their helpers. The verdict flow around them (status
+decision, prompts, caveats, database writes) was left behind. Since the extraction, the old flat
+0.01 tolerance is gone (see below), and sign handling, number parsing and unusual stored values
+were fixed.
 
 Two checks, because each alone leaves a hole:
 
-1. `validate_claims`: every claim cites a stored tool call, and its number must match what that
-   call recorded.
-2. `scan_for_unreferenced_numbers`: every number in the prose must match a claim or a value the
-   caller allows. Without this, a model could keep its claims list clean and still write an
-   invented number into the text.
+1. `validate_claims`: every claim cites a stored tool call, and its number must equal what that
+   call recorded (float noise only: relative 1e-9).
+2. `scan_for_unreferenced_numbers`: every number in the prose must be a correct rounding of a
+   claim or of a value the caller allows. Without this, a model could keep its claims list clean
+   and still write an invented number into the text.
 
 Both return a list of human-readable errors; an empty list means everything checked out.
 """
@@ -21,6 +23,7 @@ import math
 import numbers
 import re
 from collections.abc import Iterable, Iterator, Mapping
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation, localcontext
 from typing import Any, Protocol
 
 from fact_check.models import Claim, FalsificationCondition
@@ -29,11 +32,9 @@ from fact_check.models import Claim, FalsificationCondition
 # only slack is float noise (0.1 + 0.2 vs 0.3), as a relative tolerance. No rounding.
 _CLAIM_REL_TOLERANCE = 1e-9
 
-# Tolerance for matching a number in the prose. Generous enough that a model rounding 0.6519 to
-# 0.65 still passes, tight enough that a different number does not.
-# NaN never matches anything (every comparison with NaN is False), so it fails closed.
-_REL_TOLERANCE = 0.01
-_ABS_TOLERANCE = 0.01
+# Enough precision that quantizing any float's decimal form never overflows the context
+# (a float has at most 17 significant digits and exponents down to about -324).
+_PROSE_DECIMAL_PRECISION = 400
 
 # A number in prose. The integer part is either comma-grouped thousands ("1,234,567", only
 # when every group has exactly three digits and no digit follows) or plain digits; ".65" with
@@ -161,8 +162,29 @@ def _is_self_reference(narrative: str, position: int, letter: str) -> bool:
     return word in _TIME_UNIT_WORDS and word.startswith(letter)
 
 
-def _close(a: float, b: float) -> bool:
-    return abs(a - b) <= max(_ABS_TOLERANCE, _REL_TOLERANCE * abs(b))
+def _prose_matches(token: str, stored: float) -> bool:
+    """True if `stored`, rounded to the decimals `token` is written with, equals `token`.
+
+    Prose keeps its decimals ("0.65" is two), so the check is exact rounding, not a tolerance:
+    "0.65" and "0.7" pass for a stored 0.6519, "0.66" and "0.6520" don't. The stored value is
+    rounded in its shortest decimal form (repr), half-up with exact halves away from zero, so
+    0.125 -> "0.13", -0.125 -> "-0.13" and 2.675 -> "2.68" (Python's round() gives 2.67 on the
+    binary float). A non-finite or non-numeric stored value never matches.
+    """
+    if isinstance(stored, bool) or not isinstance(stored, numbers.Real):
+        return False
+    if not math.isfinite(stored):
+        return False
+    written = Decimal(token.replace(",", ""))
+    with localcontext() as ctx:
+        ctx.prec = _PROSE_DECIMAL_PRECISION
+        try:
+            rounded = Decimal(repr(float(stored))).quantize(
+                Decimal(1).scaleb(written.as_tuple().exponent), rounding=ROUND_HALF_UP
+            )
+        except InvalidOperation:
+            return False
+    return rounded == written
 
 
 def validate_claims(claims: Iterable[Claim], traces: Iterable[SourceRecord]) -> list[str]:
@@ -234,8 +256,9 @@ def scan_for_unreferenced_numbers(
 ) -> list[str]:
     """Flag every number in the narrative that matches nothing it is allowed to match.
 
-    A number passes if it matches (within tolerance) a claim's value, a value in `allowed`
-    (structural numbers the caller chooses: window count, the threshold, and so on), or is a
+    A number passes if it is a correct rounding (see `_prose_matches`) of a claim's value or of
+    a value in `allowed` (structural numbers the caller chooses: window count, the threshold,
+    and so on), or is a
     self-reference to a digit in the hypothesis's own name (see `_is_self_reference`). The
     self-reference check is per occurrence, so a legitimate "52-week" never clears a fabricated
     "52%" elsewhere in the same text.
@@ -255,15 +278,15 @@ def scan_for_unreferenced_numbers(
     prediction_numbers = {value for _, value, _ in _numbers_in(prediction)}
     orphan_from_prediction: dict[str, bool] = {}
     for token, value, end in _numbers_in(narrative):
-        if any(_close(value, c) for c in claimed):
+        if any(_prose_matches(token, c) for c in claimed):
             continue
-        if any(_close(value, a) for a in allowed):
+        if any(_prose_matches(token, a) for a in allowed):
             continue
         letter = self_ref_letters.get(value)
         if letter is not None and _is_self_reference(narrative, end, letter):
             continue
         orphan_from_prediction[token] = orphan_from_prediction.get(token, False) or any(
-            _close(value, p) for p in prediction_numbers
+            _prose_matches(token, p) for p in prediction_numbers
         )
 
     errors = []
