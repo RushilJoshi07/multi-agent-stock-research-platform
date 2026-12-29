@@ -91,6 +91,28 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   it is on this branch or on `main`.
 - Nothing from `phase-1-data-foundation` is on `main`; merging is the user's call.
 
+## Phase 2 (only on `phase-2-data-sources`, not reviewed by the user, **not recorded as passed**)
+- Plan steps 1 and 2: the "what was known when" rules, ten tables (migration 0004), one shared way to ask a source.
+  Commits `63165d7`, `1c33cce`, `a3c01a3`. Decisions 0011 and 0012.
+- Plan step 3, SEC: merge `c16a83b`. Step 4, Finnhub: merge `e8f9753`. Step 5, Alpaca: merge `826565b`.
+- Plan step 6: ORCL, JPM, SNDK, VYLR and SKYD fetched for real into `fathom_phase2`: SEC figures, 482 news articles, five
+  quotes. The paper account is empty. No order was ever sent. SEC figures of all 503 S&P 500 members are stored too.
+- Plan step 7: `make gate PHASE=2`, commit `eb9146a`: 13 passed, 0 skipped, on 2026-12-29. NOT CHECKED, because only a person
+  can: three Oracle figures against the report on sec.gov, and one paper order.
+- Phase 3 proposal: `plans/phase-3-agent-team-proposal.md`. Not approved.
+- Explainers: `docs/explanations/phase-2/`.
+
+**Known gaps in Phase 2**
+- Of 503 companies, the newest report gives revenue for 460, net income for 437, gross profit for 181, total debt for 54.
+  32 companies have no figures from their newest report at the SEC itself.
+- Exxon Mobil, BlackRock and Sysco have a new SEC number, so older reports are missing here. Each old number has to be written
+  into `TICKER_CHANGES`-like data by hand, with a source.
+- Not confirmed at Alpaca: that a repeated order number is refused; the 404 for an unknown number; how a position or an order
+  looks; how BRK.B is written. Orders wait 10 minutes before a second try; the 10 minutes are a guess.
+- Not confirmed at Finnhub: the most articles in one answer (179 seen), the time zone of its days, the exact edge of one year.
+- Test databases: `fathom_test` belongs to Phase 1 (migration 0003). On this branch, put
+  `DATABASE_URL_TEST=...fathom_test_a`, `_b` or `_c` in front of every pytest or gate command, until this branch is merged.
+
 ## Next
 1. The user reviews pull request 1 and merges `phase-1-data-foundation`
    into `main` with `git merge --no-ff` (CI then runs for the first time on this work).
