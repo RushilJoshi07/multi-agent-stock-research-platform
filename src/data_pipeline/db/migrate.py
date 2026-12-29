@@ -8,7 +8,11 @@ from alembic.config import Config
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def upgrade_to_head(url: str) -> None:
+def upgrade_to(revision: str, url: str) -> None:
     config = Config(ROOT / "alembic.ini")
     config.attributes["url"] = url
-    command.upgrade(config, "head")
+    command.upgrade(config, revision)
+
+
+def upgrade_to_head(url: str) -> None:
+    upgrade_to("head", url)

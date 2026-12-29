@@ -8,12 +8,14 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, ForeignKey, Numeric, String, Text
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Numeric, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
-    pass
+    # Every datetime column records its time zone, including ones added later. A timestamp without
+    # one changes meaning with the server's settings, and "as of" queries depend on it.
+    type_annotation_map = {datetime: DateTime(timezone=True)}
 
 
 class PriceBar(Base):
