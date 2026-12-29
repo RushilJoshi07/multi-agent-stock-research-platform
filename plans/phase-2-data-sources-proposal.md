@@ -12,7 +12,7 @@ step 0 must confirm it with one real response.
 
 ## 1. Decisions needed from you first
 
-1. **Close Phase 1:** merge the branch, and settle the open points in the overnight report (stocks that
+1. **Close Phase 1:** merge the branch, and settle the open points in `docs/STATUS.md` (stocks that
    stopped trading, refreshing the member list).
 2. **Accounts and keys** (section 6).
 3. **Test files in a public repo.** Our rule is to test against stored real answers. The GitHub repo is

@@ -1,7 +1,6 @@
 # Fathom status
 
-Last updated: 2026-12-29 · by: Claude Code, unattended overnight run on branch `phase-1-overnight`
-(report: `docs/overnight/2026-12-28-report.md`)
+Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
 
 **Current phase:** 1 — Import the foundations. (Phase 0 gate passed 2026-10-24.)
 
@@ -47,10 +46,10 @@ Last updated: 2026-12-29 · by: Claude Code, unattended overnight run on branch 
 - Phase 1, plan step P1: `DATABASE_URL` guard against the old Postgres. Commit `dc543d1`, on `main`.
 - Phase 1, plan step P2: one commit-log file per commit. Commit `23be043`, on `main`.
 - Phase 1, plan step 1: the twelve packages, cutoff 2026-12-14T23:59:59Z. Commit `0ba3120`, on
-  `phase-1-overnight`.
+  `phase-1-data-foundation`.
 - Phase 1, plan steps 2, 3 and 4: six tables and migrations 0001 and 0002; the old price history
   restored and proved identical (1,987,174 rows, 506 tickers); timestamps now carry their time zone.
-  Commits `2bce441`, `04f274f`, `be767de`, on `phase-1-overnight`.
+  Commits `2bce441`, `04f274f`, `be767de`, on `phase-1-data-foundation`.
 - Phase 1, plan steps 5b, 6b and 7b: the backtester, the significance test and the zero-trade fix.
   Merge `dfa8beb`. Six indicators could see later prices: VHM, ZIGZAGD, ZIGZAGS, ZIGZAGV and
   CDL_INSIDE are blocked, and HT_TRENDLINE has lost the setting that exposed it.
@@ -59,7 +58,7 @@ Last updated: 2026-12-29 · by: Claude Code, unattended overnight run on branch 
 - Phase 1, plan step 9: the nightly price job, **not installed**. Commit `2ae374d`.
 - Phase 1, plan step 11: the gate, `make gate PHASE=1`. Commit `ab37b20`.
 - Phase 1, plan step 10: the number checker (`src/fact_check/`, 54 tests), merged from
-  `worktree-number-checker` into `phase-1-overnight` as `b744863`. Nothing calls it yet. **Phase 3
+  `worktree-number-checker` into `phase-1-data-foundation` as `b744863`. Nothing calls it yet. **Phase 3
   must add three things with its first caller:**
   1. Tie each value to the right metric. Today "a 0.77% win rate" passes if any claim, such as a
      Sharpe ratio, rounds to 0.77.
@@ -74,11 +73,11 @@ Last updated: 2026-12-29 · by: Claude Code, unattended overnight run on branch 
 ## In progress
 - Phase 1 is **not recorded as passed**. `make gate PHASE=1` passed 11 of 11 on 2026-12-29, but "the
   nightly job ran by itself" is NOT CHECKED, because the job isn't installed.
-- Nothing from `phase-1-overnight` is on `main`; merging is the user's call.
+- Nothing from `phase-1-data-foundation` is on `main`; merging is the user's call.
 - `plans/phase-2-data-sources-proposal.md` is a proposal, not approved.
 
 ## Next
-1. The user reads the overnight report, checks three closes by hand, and merges `phase-1-overnight`
+1. The user reviews pull request 1 and merges `phase-1-data-foundation`
    into `main` with `git merge --no-ff` (CI then runs for the first time on this work).
 2. Settle the nightly job's open points (Known issues), then the user runs `make nightly-install`.
 3. After one night, check that the job ran by itself. Only then record the Phase 1 gate and write the

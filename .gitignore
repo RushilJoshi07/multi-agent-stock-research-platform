@@ -32,3 +32,6 @@ data/dumps/
 # os / editors
 .DS_Store
 .Rhistory
+
+# working notes that stay on this machine (run instructions, run reports)
+.local/
