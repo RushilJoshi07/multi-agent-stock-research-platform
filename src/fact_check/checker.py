@@ -76,13 +76,15 @@ def _numbers_in(text: str) -> Iterator[tuple[str, float, int]]:
         yield token, _to_float(token), match.end()
 
 
-# Characters a writer (or model) may use as a minus sign. _NUMBER_RE only knows ASCII "-", so
+# Characters a writer (or model) may use as a minus or dash. _NUMBER_RE only knows ASCII "-", so
 # "−0.941" (U+2212) would be read as 0.941 and match a claim of +0.941: a flipped sign passing.
 # Each is mapped one-for-one to "-" before parsing, so match positions don't shift. Fails closed:
 # an en dash used as a range ("2019–2021") now reads as -2021, as an ASCII hyphen always did.
 _MINUS_LIKE = str.maketrans(
     {
         "−": "-",  # minus sign
+        "‐": "-",  # hyphen
+        "‑": "-",  # non-breaking hyphen
         "‒": "-",  # figure dash
         "–": "-",  # en dash
         "—": "-",  # em dash
@@ -173,13 +175,17 @@ def _prose_matches(token: str, stored: float) -> bool:
     """
     if isinstance(stored, bool) or not isinstance(stored, numbers.Real):
         return False
-    if not math.isfinite(stored):
+    try:
+        as_float = float(stored)
+    except OverflowError:  # an int beyond the float range
+        return False
+    if not math.isfinite(as_float):
         return False
     written = Decimal(token.replace(",", ""))
     with localcontext() as ctx:
         ctx.prec = _PROSE_DECIMAL_PRECISION
         try:
-            rounded = Decimal(repr(float(stored))).quantize(
+            rounded = Decimal(repr(as_float)).quantize(
                 Decimal(1).scaleb(written.as_tuple().exponent), rounding=ROUND_HALF_UP
             )
         except InvalidOperation:
@@ -230,6 +236,16 @@ def validate_claims(claims: Iterable[Claim], traces: Iterable[SourceRecord]) -> 
             errors.append(
                 f"claim {i} cites metric {claim.metric!r}, but trace {trace.id} recorded "
                 f"{actual!r} ({type(actual).__name__}), which is not a number"
+            )
+            continue
+        # An int beyond the float range (JSON keeps big integers exact) can't be compared, and
+        # isfinite/float would raise. The value isn't printed: a huge int can exceed str()'s limit.
+        try:
+            float(actual)
+        except OverflowError:
+            errors.append(
+                f"claim {i} cites metric {claim.metric!r}, but trace {trace.id} recorded an "
+                "integer too large to compare"
             )
             continue
         if not math.isfinite(actual):

@@ -1,9 +1,10 @@
 """Tests for the number checker (Sacred Gate 2).
 
-Ported from the old project's tests/agentic_core/test_verdict.py at 73ae58e: the 18 tests that
-exercise validate_claims and scan_for_unreferenced_numbers. The 15 tests of the verdict logic
-left behind (decide_status, the significance threshold, the mandatory caveats) were not ported.
-The two NaN tests at the end are new.
+The first 18 tests are ported from the old project's tests/agentic_core/test_verdict.py at
+73ae58e: the ones that exercise validate_claims and scan_for_unreferenced_numbers. The 15 tests
+of the verdict logic left behind (decide_status, the significance threshold, the mandatory
+caveats) were not ported. Everything after them is new: NaN, signs, unusual stored values,
+number parsing, exact claims, the prose rounding rule, and the second review's findings.
 
 Pure tests: no database, no network.
 """
@@ -533,3 +534,25 @@ def test_the_prediction_hint_uses_the_same_rule():
         "Below the required 0.50.", [], set(), prediction="Sharpe (> 0.5)", condition=condition
     )
     assert len(errors) == 1 and "pre-testing prediction" in errors[0]
+
+
+# ---------------------------------------------------------------------------
+# From the second review: huge stored integers, and two more dash characters
+# ---------------------------------------------------------------------------
+
+
+def test_a_stored_integer_too_large_for_a_float_is_rejected_not_a_crash():
+    errors = _errors_for_stored(10**400)
+    assert len(errors) == 1 and "too large to compare" in errors[0]
+
+
+def test_an_allowed_integer_too_large_for_a_float_never_matches_and_never_crashes():
+    assert scan_for_unreferenced_numbers("It was 1.", [], allowed={10**400}) == [
+        "narrative contains '1', which matches no validated claim"
+    ]
+
+
+def test_hyphen_characters_do_not_flip_the_sign():
+    for dash in ("‐", "‑"):  # hyphen, non-breaking hyphen
+        orphans = scan_for_unreferenced_numbers(f"Sharpe of {dash}0.941.", _sharpe(0.941), set())
+        assert orphans == ["narrative contains '-0.941', which matches no validated claim"], dash
