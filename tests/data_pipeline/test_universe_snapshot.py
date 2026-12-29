@@ -215,3 +215,97 @@ def test_only_the_newest_snapshot_adds_tickers(session_factory: Sessions) -> Non
         upsert_metadata(session, "SPY", {})
     with session_factory() as session:
         assert all_tickers(session) == ["MEMBER", "SPY"]
+
+
+# The weekly refresh inside the nightly job
+
+
+@pytest.fixture
+def week_old_list(
+    session_factory: Sessions,
+    web: Web,
+    yahoo: FakeYahoo,
+    week: list[date],
+    monday_evening: datetime,
+) -> Sessions:
+    """The list was stored last Monday. Since then NEWCO has replaced ORCL."""
+    take_snapshot(monday_evening - timedelta(days=7), session_factory)
+    web.page = PAGE.replace("ORCL", "NEWCO")
+    web.holdings = holdings_file(["MMM", "BRK.B", "NEWCO"])
+    web.headers.clear()
+    for ticker in ("MMM", "BRK-B", "ORCL", "NEWCO"):
+        yahoo.add(ticker, week)
+    return session_factory
+
+
+def test_the_nightly_job_refreshes_an_old_list_and_backfills_the_new_member(
+    week_old_list: Sessions, monday_evening: datetime, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["nightly"], now=monday_evening, session_factory=week_old_list) == 0
+    assert members(week_old_list)[monday_evening] == {"MMM", "BRK-B", "NEWCO"}
+    assert "Joined since the last snapshot: NEWCO" in capsys.readouterr().out
+    with week_old_list() as session:
+        stored = session.scalar(select(func.count()).where(PriceBar.ticker == "NEWCO"))
+    assert stored == 5
+
+
+def test_a_recent_list_is_not_asked_for_again(
+    week_old_list: Sessions, web: Web, monday_evening: datetime
+) -> None:
+    saturday = monday_evening - timedelta(days=2)
+    cli.main(["nightly"], now=saturday, session_factory=week_old_list)
+    assert web.headers == []
+    assert len(members(week_old_list)) == 1
+
+
+def test_the_list_never_gets_older_than_the_gate_allows(
+    week_old_list: Sessions, web: Web, monday_evening: datetime
+) -> None:
+    """The job doesn't run on Sundays. Waiting for a full seven days would leave a list stored on a
+    Monday evening too old by the next one."""
+    six_days_later = monday_evening - timedelta(days=1)
+    cli.main(["nightly"], now=six_days_later, session_factory=week_old_list)
+    assert len(members(week_old_list)) == 2
+
+
+def test_if_the_sources_disagree_the_old_list_stays_and_the_job_warns(
+    week_old_list: Sessions,
+    web: Web,
+    monday_evening: datetime,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    web.holdings = holdings_file(["MMM", "BRK.B", "ORCL"])
+    # A warning, not a failure: no active stock lacks a price.
+    assert cli.main(["nightly"], now=monday_evening, session_factory=week_old_list) == 0
+    assert list(members(week_old_list).values()) == [{"MMM", "BRK-B", "ORCL"}]
+    output = capsys.readouterr().out
+    assert "WARNING" in output
+    assert "NEWCO" in output and "ORCL" in output
+
+
+@pytest.mark.parametrize(
+    "break_it",
+    [
+        pytest.param(lambda web: setattr(web, "holdings", b"<p>Sorry</p>"), id="spy-sends-a-page"),
+        # pandas passes lxml's own error on for this one, and it isn't a ValueError.
+        pytest.param(lambda web: setattr(web, "page", ""), id="wikipedia-sends-nothing"),
+        pytest.param(lambda web: setattr(web, "get", None), id="a-bug-nobody-expected"),
+    ],
+)
+def test_whatever_goes_wrong_with_the_list_the_prices_still_arrive(
+    week_old_list: Sessions,
+    web: Web,
+    week: list[date],
+    monday_evening: datetime,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    break_it,
+) -> None:
+    break_it(web)
+    monkeypatch.setattr("requests.get", web.get)
+    assert cli.main(["nightly"], now=monday_evening, session_factory=week_old_list) == 0
+    assert len(members(week_old_list)) == 1
+    output = capsys.readouterr().out
+    assert "WARNING" in output and "7 days old" in output
+    with week_old_list() as session:
+        assert session.scalar(select(func.max(PriceBar.date))) == week[-1]

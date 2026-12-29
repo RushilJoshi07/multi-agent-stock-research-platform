@@ -9,7 +9,13 @@ import exchange_calendars
 import pytest
 
 from core import market_calendar
-from core.market_calendar import OutsideCalendarRange, is_session, last_completed_session
+from core.market_calendar import (
+    OutsideCalendarRange,
+    is_session,
+    last_completed_session,
+    recent_sessions,
+    session_close,
+)
 
 NEW_YORK = ZoneInfo("America/New_York")
 
@@ -131,3 +137,23 @@ def test_before_the_first_session_completes_there_is_no_answer(
     with pytest.raises(OutsideCalendarRange):
         last_completed_session(et(2026, 1, 2, 17, 59))
     assert last_completed_session(et(2026, 1, 2, 18)) == date(2026, 1, 2)
+
+
+def test_session_close_knows_early_closes_and_daylight_saving() -> None:
+    assert session_close(date(2026, 7, 6)) == datetime(2026, 7, 6, 20, 0, tzinfo=UTC)
+    assert session_close(date(2026, 12, 28)) == datetime(2026, 12, 28, 21, 0, tzinfo=UTC)
+    # Christmas Eve: 13:00 in New York.
+    assert session_close(date(2026, 12, 24)) == datetime(2026, 12, 24, 18, 0, tzinfo=UTC)
+
+
+def test_session_close_refuses_a_day_without_trading() -> None:
+    with pytest.raises(ValueError, match="2026-12-25"):
+        session_close(date(2026, 12, 25))
+
+
+def test_recent_sessions_skips_weekends_and_holidays() -> None:
+    assert recent_sessions(date(2026, 12, 28), 3) == [
+        date(2026, 12, 23),
+        date(2026, 12, 24),
+        date(2026, 12, 28),
+    ]

@@ -16,6 +16,8 @@ PRICE_COLUMNS = [
     f"{kind}_{name}" for kind in ("raw", "adj") for name in ("open", "high", "low", "close")
 ]
 VOLUME_COLUMNS = ["raw_volume", "adj_volume"]
+# The values of listing_status for a stock that no longer trades.
+STOPPED = ("delisted", "renamed")
 
 
 def get_last_cached_date(session: Session, ticker: str) -> date | None:
@@ -24,8 +26,8 @@ def get_last_cached_date(session: Session, ticker: str) -> date | None:
 
 def upsert_price_bars(session: Session, ticker: str, df: pd.DataFrame) -> int:
     """Insert new bars and update stored ones. On a stored bar only adj_* and fetched_at change:
-    raw_* is never overwritten, and a stored adj_volume is never replaced by 0, which is what
-    yfinance writes when Yahoo has none. Returns the number of rows processed."""
+    raw_* is corrected elsewhere (ingest/corrections.py), and a stored adj_volume is never replaced
+    by 0, which is what yfinance writes when Yahoo has none. Returns the number of rows."""
     if df.empty:
         return 0
 
@@ -87,7 +89,8 @@ def rewrite_stored_days(session: Session, ticker: str, fetched: FetchedPrices) -
 
 def upsert_metadata(session: Session, ticker: str, metadata: dict[str, str | None]) -> None:
     """Store what is known. A stored value is never replaced by a missing one, and while such an
-    old value is kept, updated_at keeps its old time too."""
+    old value is kept, updated_at keeps its old time too. A person's mark that a stock stopped
+    trading stays, even if Yahoo still quotes it."""
     names = ("sector", "industry", "listing_status")
     stmt = insert(TickerMetadata).values(
         ticker=ticker,
@@ -100,6 +103,10 @@ def upsert_metadata(session: Session, ticker: str, metadata: dict[str, str | Non
         index_elements=["ticker"],
         set_={
             **{name: func.coalesce(new[name], old[name]) for name in names},
+            "listing_status": case(
+                (old.listing_status.in_(STOPPED), old.listing_status),
+                else_=func.coalesce(new.listing_status, old.listing_status),
+            ),
             "updated_at": case((keeps_old_value, old.updated_at), else_=new.updated_at),
         },
     )

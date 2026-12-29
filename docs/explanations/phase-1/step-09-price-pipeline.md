@@ -61,24 +61,25 @@ minutes each would take more than two days. Yahoo publishes no limits, so these 
 ### `fetch/prices.py`: only complete days
 
 ```python
-return self.priced[(self.priced[["raw_volume", "adj_volume"]] > 0).all(axis=1)]
+complete = (self.priced[["raw_volume", "adj_volume"]] > 0).all(axis=1)
 ```
 
-`priced` holds the days with every price. `bars`, the line above, holds those that also have a
-volume. Only `bars` may be stored as new days. Any other trading day is reported by date. Two
-details:
+`priced` holds the days with every price. `bars` holds those that also have a volume and whose prices
+are possible ([step 12](step-12-price-corrections.md)). Only `bars` may be stored as new days. Any
+other trading day is reported by date. Two details:
 
 - **Zero counts as missing.** When Yahoo has no volume for a day, yfinance writes 0. A real zero and
   a filled-in zero look the same, so neither is trusted.
 - **`keepna=True`.** Without it, yfinance silently removes a day that has no values at all.
 
 `fetch_prices(ticker, start, last_day)` has no default for `last_day`. A new caller can't forget
-the guard. Days after `last_day` are also dropped from the answer, in case Yahoo sends them anyway.
+the guard. Days outside the requested range are refused by name, in case Yahoo sends them anyway.
 
 ### `ingest/upsert.py`: what may be rewritten
 
-If a day is already stored, only the `adj_` columns and `fetched_at` change. The `raw_` columns
-never do.
+When a split or dividend rewrites a stored day, only the `adj_` columns and `fetched_at` change. The
+`raw_` columns change only in the nightly correction of the last few days
+([step 12](step-12-price-corrections.md)).
 
 `raw_` needs care. It is Yahoo's price without the dividend adjustment. It is **not** always the
 price people paid, because Yahoo has already corrected it for every split before the download. Rows
@@ -119,12 +120,13 @@ Four more rules came out of the review:
 **What about volume after a split?** yfinance never adjusts it: its raw and adjusted volumes are the
 same number from Yahoo. As far as I know, Yahoo itself restates old volumes for splits, as it does
 prices, so 1,000 old shares become 4,000 after a 4-for-1. `adj_volume` therefore takes Yahoo's
-current number, and `raw_volume` keeps the one from the first download. A volume that was *kept*
+current number, and `raw_volume` keeps the one from the last correction. A volume that was *kept*
 because Yahoo no longer has one stays on the old scale. That is why those days are reported.
 
 ### `ingest/runner.py`: one stock at a time
 
-- A stock that is already up to date causes no request at all.
+- With `ingest`, a stock that is already up to date causes no request at all. The nightly job asks
+  again on purpose, to correct the last few days.
 - Any error, even a bug, fails that one stock. The run goes on and is marked finished. The old code
   caught only one kind of error, so a surprise left the run "in progress" forever.
 - If only the last day is missing, the other new days are stored, and the stock still counts as

@@ -7,7 +7,7 @@ from datetime import date
 from sqlalchemy import exists, func, select
 from sqlalchemy.orm import Session
 
-from data_pipeline.db.models import PriceBar, UniverseSnapshot
+from data_pipeline.db.models import PriceBar, TickerMetadata, UniverseSnapshot
 
 
 class NoUniverse(RuntimeError):
@@ -16,16 +16,21 @@ class NoUniverse(RuntimeError):
 
 def stale_members(session: Session, through: date) -> dict[str, date | None]:
     """Members in the newest universe snapshot with no price bar on `through`, each with its latest
-    stored date (None if it has no prices at all). Empty means every member is up to date."""
+    stored date (None if it has no prices at all). Empty means every member is up to date.
+
+    A member marked as no longer trading is due a price only up to its last trading day."""
     newest = session.scalar(select(func.max(UniverseSnapshot.snapshot_at)))
     if newest is None:
         raise NoUniverse("No universe snapshot is stored, so freshness can't be checked.")
     member = UniverseSnapshot.ticker
     has_bar = exists().where(PriceBar.ticker == member, PriceBar.date == through)
     latest = select(func.max(PriceBar.date)).where(PriceBar.ticker == member).scalar_subquery()
+    stopped = exists().where(
+        TickerMetadata.ticker == member, TickerMetadata.last_trading_day < through
+    )
     rows = session.execute(
         select(member, latest)
-        .where(UniverseSnapshot.snapshot_at == newest, ~has_bar)
+        .where(UniverseSnapshot.snapshot_at == newest, ~has_bar, ~stopped)
         .order_by(member)
     )
     return {ticker: day for ticker, day in rows}

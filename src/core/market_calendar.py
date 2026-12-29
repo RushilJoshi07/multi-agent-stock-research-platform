@@ -61,6 +61,22 @@ def last_completed_session(now: datetime) -> date:
     return calendar.sessions[completed - 1].date()
 
 
+def session_close(day: date) -> datetime:
+    """When the exchange closes on `day`, in UTC. Raises ValueError if it doesn't trade that day."""
+    if not is_session(day):
+        raise ValueError(f"{day} is a day with no trading, so it has no close")
+    return _calendar().closes[pd.Timestamp(day)].to_pydatetime()
+
+
+def recent_sessions(last: date, count: int) -> list[date]:
+    """The `count` sessions up to and including `last`, oldest first."""
+    if not is_session(last):
+        raise ValueError(f"{last} is a day with no trading")
+    sessions = _calendar().sessions
+    end = int(sessions.searchsorted(pd.Timestamp(last), side="right"))
+    return [session.date() for session in sessions[max(0, end - count) : end]]
+
+
 def is_session(day: date) -> bool:
     """Whether the exchange trades on `day`, early closes included."""
     if isinstance(day, datetime):

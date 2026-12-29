@@ -36,6 +36,8 @@ class FakeYahoo:
         self.on_request: Callable[[], None] = lambda: None
         # Yahoo sometimes returns bars past the end it was asked for.
         self.ignores_end = False
+        # For a stock that stopped trading it answers with the last quote, from before the start.
+        self.ignores_start = False
         self.price_calls: list[dict] = []
         self.info_calls: list[str] = []
 
@@ -107,7 +109,7 @@ class FakeTicker:
             return self._fail(yahoo.errors[self.ticker].pop(0))
 
         table = yahoo.tables.get(self.ticker, pd.DataFrame(columns=PRICES))
-        if start is not None:
+        if start is not None and not yahoo.ignores_start:
             table = table[table.index >= pd.Timestamp(start)]
         if end is not None and not yahoo.ignores_end:
             table = table[table.index < pd.Timestamp(end)]

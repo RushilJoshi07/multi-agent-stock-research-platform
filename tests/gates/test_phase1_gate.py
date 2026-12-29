@@ -39,6 +39,8 @@ from core.db import get_engine
 from core.market_calendar import last_completed_session
 from data_pipeline.db.models import PriceBar, UniverseSnapshot
 from data_pipeline.freshness import stale_members
+from data_pipeline.universe import stopped_tickers
+from data_pipeline.universe_snapshot import newest_members
 from research_stats.significance import test_significance as run_significance_test
 
 pytestmark = pytest.mark.gate
@@ -117,6 +119,16 @@ def test_the_imported_live_test_still_exists() -> None:
 MAX_SNAPSHOT_AGE = timedelta(days=7)
 
 
+def is_recent(snapshot_at: datetime, now: datetime) -> bool:
+    return now - snapshot_at < MAX_SNAPSHOT_AGE
+
+
+def test_an_old_member_list_is_refused() -> None:
+    stored = datetime(2026, 12, 22, 0, 0, tzinfo=UTC)
+    assert is_recent(stored, datetime(2026, 12, 28, 23, 59, tzinfo=UTC))
+    assert not is_recent(stored, datetime(2026, 12, 29, 0, 0, tzinfo=UTC))
+
+
 def test_every_sp500_member_has_a_price_for_the_last_completed_session() -> None:
     through = last_completed_session(datetime.now(UTC))
     with Session(get_engine()) as session:
@@ -128,14 +140,20 @@ def test_every_sp500_member_has_a_price_for_the_last_completed_session() -> None
         snapshot_at = newest.limit(1).scalar()
         members = session.query(UniverseSnapshot).filter_by(snapshot_at=snapshot_at).count()
         stale = stale_members(session, through)
+        stopped = [
+            row.ticker
+            for row in stopped_tickers(session)
+            if row.last_trading_day < through and row.ticker in newest_members(session)
+        ]
     print(
         f"{database}: {members} members in the snapshot of {snapshot_at}; last completed session "
-        f"{through}; {members - len(stale)} up to date, {len(stale)} not: "
+        f"{through}; {members - len(stale) - len(stopped)} up to date, {len(stopped)} no longer "
+        f"trading {stopped}, {len(stale)} not up to date: "
         f"{ {ticker: str(day) for ticker, day in stale.items()} }"
     )
     assert database == "fathom"
     assert members > 490, "not a full S&P 500 list"
-    assert datetime.now(UTC) - snapshot_at < MAX_SNAPSHOT_AGE, (
+    assert is_recent(snapshot_at, datetime.now(UTC)), (
         "the member list is old: run universe-snapshot, then ingest"
     )
     assert stale == {}, "after the market's close plus two hours, `make nightly` must run first"

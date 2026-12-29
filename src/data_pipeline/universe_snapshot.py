@@ -8,7 +8,7 @@ settled automatically, because neither source is always right.
 import io
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from zipfile import BadZipFile
 
 import pandas as pd
@@ -16,6 +16,7 @@ import requests
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from core.market_calendar import NEW_YORK
 from data_pipeline.db.models import UniverseSnapshot
 from data_pipeline.fetch.client import FetchError, retry_on_failure
 
@@ -34,6 +35,9 @@ SP500_COMPANIES = 500
 # Letters, then possibly one share-class letter (BRK-B). SPY's file also has rows for cash and for
 # leftovers of mergers, such as "2602335D".
 TICKER = re.compile(r"[A-Z]{1,5}(-[A-Z])?")
+# The nightly job refreshes a list this old. Six and not seven, because the job doesn't run on
+# Sundays and the Phase 1 gate refuses a list older than seven days.
+REFRESH_AFTER = timedelta(days=6)
 WIKIPEDIA_COLUMNS = {
     "Symbol": "ticker",
     "Security": "security_name",
@@ -53,14 +57,41 @@ class SnapshotSummary:
     left: list[str]
 
 
-def take_snapshot(now: datetime, session_factory: sessionmaker[Session]) -> SnapshotSummary:
+class SourcesDisagree(FetchError):
+    pass
+
+
+def list_age(now: datetime, session_factory: sessionmaker[Session]) -> timedelta | None:
+    """How old the newest list is, in whole days, so a job that starts a few seconds earlier than
+    last week still counts a week. None if there is no list."""
+    with session_factory() as session:
+        newest = session.scalar(select(func.max(UniverseSnapshot.snapshot_at)))
+    if newest is None:
+        return None
+    return now.astimezone(NEW_YORK).date() - newest.astimezone(NEW_YORK).date()
+
+
+def refresh_is_due(now: datetime, session_factory: sessionmaker[Session]) -> bool:
+    """False if there is no list yet: the first one is taken by a person, who can look at it."""
+    age = list_age(now, session_factory)
+    return age is not None and age >= REFRESH_AFTER
+
+
+def take_snapshot(
+    now: datetime, session_factory: sessionmaker[Session], require_agreement: bool = False
+) -> SnapshotSummary:
     """Fetch both sources and store the members under `now`. Earlier snapshots are never changed.
 
-    Raises FetchError, having stored nothing, if either source fails or doesn't look right.
+    Raises FetchError, having stored nothing, if either source fails or doesn't look right. With
+    `require_agreement`, for when no person is looking, also if the two lists differ.
     """
     wikipedia = fetch_wikipedia_members()
     members = set(wikipedia["ticker"])
     spy = fetch_spy_tickers()
+    if require_agreement and members != spy:
+        raise SourcesDisagree(
+            f"only on Wikipedia: {sorted(members - spy)}; only held by SPY: {sorted(spy - members)}"
+        )
 
     with session_factory.begin() as session:
         previous = newest_members(session) or members

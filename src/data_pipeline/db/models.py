@@ -1,4 +1,4 @@
-"""The six price and universe tables, imported from the old project (49cc803).
+"""The price and universe tables. Six come from the old project (49cc803); CloseChange is new.
 
 Alembic owns the schema: a change here needs a migration in `migrations/versions/`, and
 `tests/data_pipeline/test_migrations.py` fails if the two disagree.
@@ -8,7 +8,16 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKey,
+    Numeric,
+    String,
+    Text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
@@ -22,8 +31,9 @@ class PriceBar(Base):
     """One trading day for one ticker.
 
     adj_*: adjusted for splits and dividends, rewritten when a new one appears.
-    raw_*: Yahoo's unadjusted-for-dividends price, as first stored and never rewritten. Yahoo has
-    already adjusted it for splits before that download, so it isn't always the price as traded.
+    raw_*: Yahoo's unadjusted-for-dividends price. Corrected for a few days after it is first
+    stored, then left alone (docs/decisions/0010). Yahoo has already adjusted it for splits before
+    that download, so it isn't always the price as traded.
     """
 
     __tablename__ = "price_bars"
@@ -47,12 +57,35 @@ class PriceBar(Base):
 
 
 class TickerMetadata(Base):
+    """One row per tracked ticker.
+
+    listing_status: "active" or None (unknown) while the stock trades. A person marks one that
+    stopped: "delisted" (the company was bought or closed) or "renamed" (the same company trades on
+    under `successor`). The other four columns belong to that mark.
+    """
+
     __tablename__ = "ticker_metadata"
+    __table_args__ = (
+        CheckConstraint(
+            "listing_status IS NULL OR listing_status = 'active' OR (listing_status IN "
+            "('delisted', 'renamed') AND last_trading_day IS NOT NULL AND status_reason IS NOT "
+            "NULL AND status_source IS NOT NULL)",
+            name="ck_ticker_metadata_stopped_has_evidence",
+        ),
+        CheckConstraint(
+            "listing_status IS DISTINCT FROM 'renamed' OR successor IS NOT NULL",
+            name="ck_ticker_metadata_renamed_has_successor",
+        ),
+    )
 
     ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
     sector: Mapped[str | None] = mapped_column(String(128))
     industry: Mapped[str | None] = mapped_column(String(128))
     listing_status: Mapped[str | None] = mapped_column(String(32))
+    last_trading_day: Mapped[date | None] = mapped_column(Date)
+    status_reason: Mapped[str | None] = mapped_column(Text)
+    status_source: Mapped[str | None] = mapped_column(Text)
+    successor: Mapped[str | None] = mapped_column(String(16))
     updated_at: Mapped[datetime] = mapped_column()
 
 
@@ -92,6 +125,8 @@ class IngestionRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column()
     # in_progress / success / partial_success / failed
     status: Mapped[str] = mapped_column(String(16))
+    # Stored values that Yahoo had changed since. None for runs from before this was counted.
+    values_changed: Mapped[int | None] = mapped_column()
 
     tickers: Mapped[list["IngestionRunTicker"]] = relationship(back_populates="run")
 
@@ -107,3 +142,19 @@ class IngestionRunTicker(Base):
     error: Mapped[str | None] = mapped_column(Text)
 
     run: Mapped["IngestionRun"] = relationship(back_populates="tickers")
+
+
+class CloseChange(Base):
+    """A stored close that Yahoo had changed when the day was downloaded again. Closes changed by a
+    new split or dividend outside the re-downloaded days aren't here: CorporateActionLog explains
+    those."""
+
+    __tablename__ = "close_changes"
+
+    run_id: Mapped[str] = mapped_column(ForeignKey("ingestion_runs.id"), primary_key=True)
+    ticker: Mapped[str] = mapped_column(String(16), primary_key=True)
+    date: Mapped[date] = mapped_column(Date, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(3), primary_key=True)  # "raw" or "adj"
+    old_close: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+    new_close: Mapped[Decimal] = mapped_column(Numeric(18, 6))
+    changed_at: Mapped[datetime] = mapped_column()

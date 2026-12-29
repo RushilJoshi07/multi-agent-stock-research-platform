@@ -24,6 +24,7 @@ TABLES = {
     "ticker_metadata",
     "ingestion_runs",
     "ingestion_run_tickers",
+    "close_changes",
 }
 
 
@@ -55,7 +56,7 @@ def fresh_engine(engine: Engine) -> Iterator[Engine]:
     drop_schema()
 
 
-def test_migrations_build_exactly_the_six_tables(fresh_engine: Engine) -> None:
+def test_migrations_build_exactly_these_tables(fresh_engine: Engine) -> None:
     tables = set(inspect(fresh_engine).get_table_names(schema=FRESH_SCHEMA))
     assert tables == TABLES | {"alembic_version"}
 
@@ -80,6 +81,7 @@ def test_primary_keys_and_foreign_key(fresh_engine: Engine) -> None:
         "ticker_metadata": ["ticker"],
         "ingestion_runs": ["id"],
         "ingestion_run_tickers": ["id"],
+        "close_changes": ["run_id", "ticker", "date", "kind"],
     }
     [fk] = inspector.get_foreign_keys("ingestion_run_tickers")
     assert (fk["constrained_columns"], fk["referred_table"]) == (["run_id"], "ingestion_runs")
