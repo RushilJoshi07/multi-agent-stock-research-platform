@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, computed_field
 from scipy.stats import monte_carlo_test
 
 from backtester.engine import run_backtest
@@ -29,14 +29,25 @@ _MAX_RETRIES_PER_DRAW = 20
 
 
 class SignificanceResult(BaseModel):
-    observed_sharpe: float
+    """p_value is None when there was nothing to test: the rule never traded (no_trades), or its
+    Sharpe ratio is undefined. No controls are run then, so n_resamples is 0 and the null_*
+    fields are None too."""
+
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    observed_sharpe: float | None
     observed_num_trades: int
-    p_value: float
+    p_value: float | None
     n_resamples: int
-    null_mean_sharpe: float
-    null_std_sharpe: float
-    null_mean_trades: float
-    null_std_trades: float
+    null_mean_sharpe: float | None
+    null_std_sharpe: float | None
+    null_mean_trades: float | None
+    null_std_trades: float | None
+
+    @computed_field
+    @property
+    def no_trades(self) -> bool:
+        return self.observed_num_trades == 0
 
 
 def test_significance(
@@ -66,11 +77,16 @@ def test_significance(
       (make_random_entry_strategy) — correct here, since a fixed-length
       exit has no sparse calendar to saturate against.
 
-    Raises ValueError if the real strategy produces 0 trades (no basis for a
-    frequency-matched comparison) or if a random-entry control can't produce a
-    single trade within _MAX_RETRIES_PER_DRAW attempts (observed_num_trades is
-    likely too low relative to the data length for this to be meaningful, or
-    every anchor's historical gap was too short to fit a valid entry).
+    If the real strategy produces 0 trades there is no basis for a
+    frequency-matched comparison, so the result has no_trades=True and no
+    p-value. The same goes for a Sharpe ratio that can't be computed, except
+    that no_trades is False.
+
+    Raises ValueError if a random-entry control can't produce a usable Sharpe
+    ratio (which needs at least one trade) within _MAX_RETRIES_PER_DRAW attempts
+    (observed_num_trades is likely too low relative to the data length for this
+    to be meaningful, or every anchor's historical gap was too short to fit a
+    valid entry).
     """
     kwargs: dict[str, float] = {}
     if commission is not None:
@@ -79,10 +95,16 @@ def test_significance(
         kwargs["cash"] = cash
 
     observed = run_backtest(price_data, make_rule_strategy(rule), ticker=ticker, **kwargs)
-    if observed.num_trades == 0:
-        raise ValueError(
-            f"cannot test significance: {rule.name!r} produced 0 trades against this "
-            "data — no basis for a randomized-entry comparison"
+    if observed.sharpe_ratio is None:  # always so when there were no trades
+        return SignificanceResult(
+            observed_sharpe=None,
+            observed_num_trades=observed.num_trades,
+            p_value=None,
+            n_resamples=0,
+            null_mean_sharpe=None,
+            null_std_sharpe=None,
+            null_mean_trades=None,
+            null_std_trades=None,
         )
 
     def make_control(seed_value: int) -> type:
@@ -104,14 +126,15 @@ def test_significance(
                 control_cls = make_control(next_seed)
                 next_seed += 1
                 control = run_backtest(price_data, control_cls, ticker=ticker, **kwargs)
-                if control.num_trades > 0:
+                if control.sharpe_ratio is not None:  # None without trades
                     break
             else:
                 raise ValueError(
-                    f"random-entry control produced 0 trades in {_MAX_RETRIES_PER_DRAW} "
-                    f"consecutive attempts (observed_num_trades={observed.num_trades} may be "
-                    "too low relative to the data length, or every historical exit gap was "
-                    "too short to fit a valid anchored entry)"
+                    "random-entry control produced no trades, or no usable Sharpe ratio, in "
+                    f"{_MAX_RETRIES_PER_DRAW} consecutive attempts "
+                    f"(observed_num_trades={observed.num_trades} may be too low relative to the "
+                    "data length, or every historical exit gap was too short to fit a valid "
+                    "anchored entry)"
                 )
             sharpes[i] = control.sharpe_ratio
             trade_counts.append(control.num_trades)
