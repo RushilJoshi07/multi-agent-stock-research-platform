@@ -78,6 +78,11 @@ def main(
     stopped.add_argument(
         "--same-company", action="store_true", help="the successor is the same company, renamed"
     )
+    stopped.add_argument(
+        "--keep-later-prices",
+        action="store_true",
+        help="prices stored after the last day were seen, and stay for now",
+    )
     commands.add_parser("mark-active").add_argument("ticker")
     args = parser.parse_args(argv)
     command = args.command
@@ -142,6 +147,7 @@ def _mark(args: argparse.Namespace, session_factory: sessionmaker[Session]) -> i
                     args.source,
                     args.successor,
                     args.same_company,
+                    args.keep_later_prices,
                 )
                 session.flush()
                 print(f"{args.ticker}: {why_stopped(session, _row(session, args.ticker))}")

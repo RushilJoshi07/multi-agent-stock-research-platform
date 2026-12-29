@@ -43,12 +43,15 @@ def why_stopped(session: Session, row: TickerMetadata) -> str:
     days = set(session.scalars(select(PriceBar.date).where(PriceBar.ticker == row.ticker)))
     if not days:
         return f"{text}; no prices stored"
+    later = sorted(day for day in days if day > row.last_trading_day)
     count = (row.last_trading_day - min(days)).days + 1
     span = (min(days) + timedelta(days=n) for n in range(count))
     missing = [day for day in span if day not in days and is_session(day)]
     if missing:
         listed = iso_list(missing) if len(missing) <= 5 else f"{missing[0]} to {missing[-1]}"
         text += f"; {len(missing)} trading day{'s'[: len(missing) > 1]} missing: {listed}"
+    if later:
+        text += f"; DOUBTFUL price stored after its last trading day: {iso_list(later)}"
     return text
 
 
@@ -68,12 +71,15 @@ def mark_stopped(
     source: str,
     successor: str | None = None,
     same_company: bool = False,
+    keep_later_prices: bool = False,
 ) -> None:
     """Record that `ticker` stopped trading. A person decides this, from a source. Stopping on its
     own after a failure would silently drop a stock that Yahoo has a two-day problem with.
 
     `successor` is the listed company that took it over. With `same_company` it is the same company
-    under a new ticker, and both histories count as one. Raises MarkRefused.
+    under a new ticker, and both histories count as one. A stored price after the last trading day
+    is refused unless `keep_later_prices` says it was seen; it is then named every night. Raises
+    MarkRefused.
     """
     row = session.get(TickerMetadata, ticker)
     if row is None:
@@ -87,7 +93,7 @@ def mark_stopped(
     if successor and session.get(TickerMetadata, successor) is None:
         raise MarkRefused(f"the successor {successor} is not tracked")
     later = select(PriceBar.date).where(PriceBar.ticker == ticker, PriceBar.date > last_trading_day)
-    if days := list(session.scalars(later)):
+    if not keep_later_prices and (days := list(session.scalars(later))):
         raise MarkRefused(
             f"{ticker} has stored prices after {last_trading_day}: {iso_list(days)}. Either the "
             "day or the prices are wrong"

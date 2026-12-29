@@ -181,3 +181,15 @@ def test_a_stopped_stock_still_in_a_newer_member_list_is_a_warning(
     capsys.readouterr()
     assert cli.main(["nightly"], now=monday_evening, session_factory=tracked) == 0
     assert "WARNING: DEAD is marked as stopped" in capsys.readouterr().out
+
+
+def test_a_doubtful_later_price_can_stay_but_is_named_every_night(
+    tracked: Sessions, monday_evening: datetime, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """AES has a price from after its last trading day. Marking it doesn't delete that."""
+    assert mark(tracked, "DEAD", "--keep-later-prices", last_day="2026-11-11") == 0
+    cli.main(["nightly"], now=monday_evening, session_factory=tracked)
+    [_, nightly] = capsys.readouterr().out.split("Nightly job", 1)
+    assert "DOUBTFUL price stored after its last trading day: 2026-11-12" in nightly
+    with tracked() as session:
+        assert session.get(PriceBar, ("DEAD", date(2026, 11, 12))) is not None
