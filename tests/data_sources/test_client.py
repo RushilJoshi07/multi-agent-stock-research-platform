@@ -280,6 +280,15 @@ def test_only_https_is_allowed(make_client: Callable) -> None:
         make_client(base_url="http://source.example")
 
 
+@pytest.mark.parametrize("path", ["@evil.example/x", ".evil.example/x", "//evil.example", "x", ""])
+def test_a_path_cannot_lead_to_another_host(web, make_client: Callable, path: str) -> None:
+    """Joined to the address as text, "@evil.example" would send the key there."""
+    for ask in (make_client().get, lambda p: make_client().send(p, {})):
+        with pytest.raises(ValueError, match="must begin with one slash"):
+            ask(path)
+    assert web.calls == []
+
+
 def test_a_question_that_was_never_asked_is_written_down(make_client, session_factory) -> None:
     make_client().record_not_covered("/news", {"symbol": "ORCL"}, "before the first year")
     [row] = fetches(session_factory)
