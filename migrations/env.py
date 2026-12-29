@@ -9,6 +9,7 @@ Python callers (data_pipeline.db.migrate) pass a URL instead.
 from alembic import context
 from sqlalchemy import text
 
+import data_sources.models  # noqa: F401  (adds its tables to Base.metadata)
 from core.config import get_settings
 from core.db import make_engine
 from data_pipeline.db.models import Base

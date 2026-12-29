@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, make_url, text
 from sqlalchemy.orm import Session, sessionmaker
 
+import data_sources.models  # noqa: F401  (adds its tables to Base.metadata)
 from api.main import create_app
 from core.config import get_settings
 from core.db import get_engine, make_engine

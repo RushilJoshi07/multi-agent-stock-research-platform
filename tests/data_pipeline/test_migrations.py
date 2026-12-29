@@ -26,6 +26,19 @@ TABLES = {
     "ingestion_run_tickers",
     "close_changes",
 }
+# Phase 2, migration 0004.
+SOURCE_TABLES = {
+    "source_fetches",
+    "companies",
+    "filings",
+    "financial_facts",
+    "financial_ratios",
+    "news_articles",
+    "news_article_tickers",
+    "quotes",
+    "position_snapshots",
+    "paper_orders",
+}
 
 
 # A schema of its own inside the test database, so a build from nothing can be tested every run.
@@ -58,7 +71,7 @@ def fresh_engine(engine: Engine) -> Iterator[Engine]:
 
 def test_migrations_build_exactly_these_tables(fresh_engine: Engine) -> None:
     tables = set(inspect(fresh_engine).get_table_names(schema=FRESH_SCHEMA))
-    assert tables == TABLES | {"alembic_version"}
+    assert tables == TABLES | SOURCE_TABLES | {"alembic_version"}
 
 
 def test_models_and_migrated_tables_agree(fresh_engine: Engine) -> None:
@@ -108,7 +121,7 @@ def test_db_session_empties_every_table_and_restarts_ids(request, migrated_engin
         conn.execute(PLANT_ACTION)
         conn.execute(PLANT_ACTION)
     db_session = request.getfixturevalue("db_session")
-    for table in TABLES:
+    for table in TABLES | SOURCE_TABLES:
         assert db_session.execute(text(f"SELECT count(*) FROM {table}")).scalar_one() == 0
     assert db_session.execute(PLANT_ACTION).scalar_one() == 1
 

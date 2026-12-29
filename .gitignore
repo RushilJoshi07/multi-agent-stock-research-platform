@@ -28,6 +28,7 @@ test-results/
 # data
 *.dump
 data/dumps/
+data/cache/
 
 # os / editors
 .DS_Store
