@@ -19,6 +19,9 @@ months from now, with no other context. Teach, don't summarize.
    e.g. `docs/explanations/phase-2/step-03-edgar-client.md`. A component is the smallest piece
    that works on its own: if someone could ask "walk me through how you handled X", X is a
    component. Go deep on this component only; link to other step files instead of repeating them.
+   **Naming:** `NN` counts 01, 02, 03 in reading order within the phase, with no gaps and no other
+   prefixes (no "P1"). It is not the plan's step ID; state that ID in the opening lines. Add a row
+   to the phase's `README.md` index: explainer, one plain line on what and why, plan step, commits.
 3. **Phase summary** (when a phase gate passes): `docs/explanations/phase-N/phase-N-summary.md`.
    Synthesis, not repetition: how the components fit and why the boundaries sit where they do,
    what the gate proved and what it did not, interview defense for the phase, and what breaks

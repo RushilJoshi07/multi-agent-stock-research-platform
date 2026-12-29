@@ -1,10 +1,10 @@
-# Phase 1 · Step 10: The number checker
+# Phase 1 · Step 03: The number checker
 
-Built in worktree C (`number-checker`) alongside the main session, per "Changes from review"
+Plan step 10. Built in worktree C (`number-checker`) alongside the main session, per "Changes from review"
 item 4 of [the Phase 1 plan](../../../plans/phase-1-import-foundations.md). Step plan:
 [phase-1-step-10-number-checker.md](../../../plans/phase-1-step-10-number-checker.md).
 Commits `68bacdf` (extraction) and `03bdc7e`, `419c10b`, `e8f9d92`, `22214c6`, `b433732`,
-`c9f3783`, `5f99f94` and the final fix that ships with this explainer (zero, single-digit
+`c9f3783`, `5f99f94` and the final fix `314bd01` (zero, single-digit
 integers, spaced-minus runs).
 
 ## 1. What this does, and what it doesn't

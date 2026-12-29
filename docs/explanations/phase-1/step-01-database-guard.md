@@ -1,6 +1,6 @@
-# Phase 1 · Step P1: The old-database guard
+# Phase 1 · Step 01: The old-database guard
 
-Commit `dc543d1`. Plan: [phase-1-import-foundations.md](../../../plans/phase-1-import-foundations.md),
+Plan step P1. Commit `dc543d1`. Plan: [phase-1-import-foundations.md](../../../plans/phase-1-import-foundations.md),
 section 3a and "Changes from review" item 5. Related decision notes:
 [0002 selective restore](../../decisions/0002-postgres-16-debian-selective-restore.md),
 [0005 host ports](../../decisions/0005-host-ports.md).
@@ -369,8 +369,8 @@ keep it that way, covers every source.
 
 ## 7. What comes next
 
-**P2** splits the commit log into one file per commit, so parallel worktrees can't conflict. Then
-worktree C (the number checker) starts alongside steps 1–4. Those steps cover dependencies,
-schema, the restore and the timestamp conversion. The restore (step 3) is the first time this
+[Step 02](step-02-commit-notes.md) splits the commit log into one file per commit, so parallel worktrees can't conflict. Then
+worktree C (the [number checker](step-03-number-checker.md)) starts alongside plan steps 1–4. Those steps cover dependencies,
+schema, the restore and the timestamp conversion. The restore (plan step 3, explainer 06) is the first time this
 guard stands between Fathom and the old database for real. Fathom's side connects through
 `make_engine`; the old side is touched only by read-only `pg_dump` and `psql`.

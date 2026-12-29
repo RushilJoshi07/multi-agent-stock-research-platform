@@ -1,6 +1,7 @@
 # Fathom status
 
-Last updated: 2026-10-24 · by: Claude Code, Phase 0 session (handoff after the Phase 0 gate)
+Last updated: 2026-12-28 · by: Claude Code, unattended overnight run on branch `phase-1-overnight`
+(live progress: `docs/overnight/2026-12-28-report.md`)
 
 **Current phase:** 1 — Import the foundations. (Phase 0 gate passed 2026-10-24.)
 
@@ -43,21 +44,25 @@ Last updated: 2026-10-24 · by: Claude Code, Phase 0 session (handoff after the 
   Step 6 explainer and Phase 0 summary written with the explanation-writer skill. Closing commit
   `1145998`, pushed.
 
+- Phase 1, plan step P1: `DATABASE_URL` guard against the old Postgres. Commit `dc543d1`, on `main`.
+- Phase 1, plan step P2: one commit-log file per commit. Commit `23be043`, on `main`.
+- Phase 1, plan step 1: the twelve packages, cutoff 2026-12-14T23:59:59Z. Commit `0ba3120`, on
+  `phase-1-overnight`.
+- Phase 1, plan step 10: the number checker (`src/fact_check/`, 54 tests), merged from
+  `worktree-number-checker` into `phase-1-overnight` as `b744863`. Nothing calls it yet. **Phase 3
+  must add three things with its first caller:**
+  1. Tie each value to the right metric. Today "a 0.77% win rate" passes if any claim, such as a
+     Sharpe ratio, rounds to 0.77.
+  2. One entry point that runs `validate_claims` before the prose scan and rejects on either. Run
+     alone, the scan trusts invented claims.
+  3. Reports use digits, not number words. "Fifty-two percent" is invisible to the scan.
+
 ## In progress
-- Nothing. Session handed off after the Phase 0 gate.
+- The overnight run on `phase-1-overnight`. Nothing from it is on `main`; merging is the user's call.
 
 ## Next
-Phase 1: Import the foundations (`docs/plan.md`, Phase 1 and "What to import from the old
-project"). First step: a Phase 1 proposal, with nothing written before approval.
-
-Preconditions (from Known issues), in this order:
-1. **`DATABASE_URL` host+port guard, before the restore.** Today's 5432 guard covers only
-   `DATABASE_URL_TEST`. The guard must refuse the old database (localhost:5432) for the app's own
-   `DATABASE_URL` too, while allowing `postgres:5432` inside Docker, so it checks host and port
-   together.
-2. **Commit-log conflict fix, before any parallel split.** A single
-   `docs/explanations/phase-1/commit-log.md` will conflict when two worktrees both commit. Decide
-   the fix (e.g. one log file per commit) and merge it to `main` first.
+Phase 1: Import the foundations. The approved plan is `plans/phase-1-import-foundations.md`; the
+first unfinished item is always named at the top of the overnight report.
 
 Phase 1 tasks (plan):
 - Import, one commit per piece with its tests and the old commit hash in the message: the price
@@ -85,9 +90,6 @@ is from the last trading day; a backtest with zero trades returns a clean result
 - `verdict.py` in the old repo imports old charter/hypothesis/verdict models and
   `llm_client`. Phase 1 must extract the number checker, not copy the file.
 - The old `data_pipeline/db/init_db.py` imports `agentic_core.db.models`. Remove on import.
-- A single `docs/explanations/phase-N/commit-log.md` will cause merge conflicts once parallel
-  worktrees both commit. Decide the fix (e.g. one log file per commit) before the first
-  parallel split in Phase 1.
 - arq's maintenance status is unverified. Check before Phase 4 starts and report.
 - The web container bind-mounts the single file `web/index.html`. Editors that save by writing a
   new file and renaming it replace the file on the Mac, but the container keeps seeing the old
@@ -96,15 +98,6 @@ is from the last trading day; a backtest with zero trades returns a clean result
   in `make up` is for local development images only.
 - Phase 6 decision: pin Docker images by digest (`image@sha256:...`). Tags such as
   `postgres:16.14-bookworm` can be re-pushed by Docker Hub, so a tag isn't immutable.
-- `plansDirectory` support in Claude Code 2.1.281 is unverified. In this session the plan file
-  stayed at `~/.claude/plans/pasted-content-id-5a72-we-re-starting-reactive-dijkstra.md` and
-  `plans/` was never created; that file existed before the setting, so this doesn't settle it.
-  Check in a new session's first plan.
-  Update 2026-10-22 (step 6 session): still unsettled. No plan file was written anywhere this
-  session: `plans/` doesn't exist and `~/.claude/plans/` holds only the 2026-10-20 file above.
-  Claude got no Plan-mode instructions or plan-file path, so the session apparently never ran in
-  Plan mode. Next test: start a session in Plan mode, have Claude write a plan, then check
-  `plans/` and `~/.claude/plans/`.
 - `fsevents@2.3.3` (macOS file watcher, pulled in by the web tooling) has an install script that
   npm 11 didn't run because it isn't approved (`npm install-scripts approve`). Lint, typecheck,
   tests, build and the dev server all worked without it. Not approved; decide if file watching
@@ -121,10 +114,10 @@ is from the last trading day; a backtest with zero trades returns a clean result
   files instead. Resolved 2026-10-24: in the next session all three appeared in the skill list,
   and `explanation-writer` (step 6 explainer, Phase 0 summary) and `phase-gate` (Phase 0 gate)
   ran through the Skill tool. They load in a new session, not in the session that creates them.
-- The 5432 guard in `tests/conftest.py` covers `DATABASE_URL_TEST` only, not the app's own
-  `DATABASE_URL`. If `.env` pointed `DATABASE_URL` at port 5432, the running API would connect to
-  the old database. Close before Phase 1's restore. Inside Docker the API legitimately connects
-  to `postgres:5432`, so the guard must check host and port together, not port alone.
+- Phase 6: the old-database guard (`src/core/db_guard.py`) allows port 5432 only for the Compose
+  host `postgres`. A managed production database (e.g. Amazon RDS) normally listens on 5432 under
+  its own host name, so the guard will refuse it. Phase 6 must allow that one host explicitly, by
+  configuration, without loosening the rule for localhost.
 - The GitHub repo is public (GitHub API, 2026-10-24: `"private": false`). `docs/plan.md` Phase 0
   says to create a private repo. Not changed; the user decides. Nothing secret is committed
   (`.env` is ignored, CI has no secrets).

@@ -1,0 +1,14 @@
+# Phase 1: what was built, in order
+
+Phase 1 brings in the old project's price data and tested maths, and makes them safe to build on.
+
+Read these in order. "Plan step" is the step's ID in
+[the Phase 1 plan](../../../plans/phase-1-import-foundations.md), whose numbers don't match the
+reading order. Every commit also has a short note in [commits/](commits/).
+
+| Explainer | What and why, in one line | Plan step | Commits |
+| --- | --- | --- | --- |
+| [01 Database guard](step-01-database-guard.md) | Fathom's Python refuses to connect to the old project's database, so a wrong setting can't damage it. | P1 | `dc543d1` |
+| [02 Commit notes](step-02-commit-notes.md) | Each commit's note is its own file, so parallel branches don't fight over one log. | P2 | `23be043` |
+| [03 Number checker](step-03-number-checker.md) | Code that rejects any number in a report that doesn't match a stored value. | 10 | `68bacdf`, `03bdc7e`, `419c10b`, `e8f9d92`, `22214c6`, `b433732`, `c9f3783`, `5f99f94`, `314bd01`, merge `b744863` |
+| [04 Packages](step-04-packages.md) | The twelve libraries the imported code needs, at the versions its tests passed on. | 1 | `0ba3120` |
