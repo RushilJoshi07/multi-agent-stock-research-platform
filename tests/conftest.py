@@ -1,3 +1,4 @@
+import os
 import uuid
 from collections.abc import Iterator
 
@@ -19,6 +20,26 @@ from support import is_test_database, make_synthetic_data
 
 # The old project's Postgres listens on 5432 (docs/decisions/0005). Tests must never reach it.
 OLD_PROJECT_PG_PORT = 5432
+
+
+# Ways a test can lift pytest-socket's localhost-only rule.
+NETWORK_MARKERS = ("enable_socket", "allow_hosts")
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    """The safety switch for real external calls. Two rules, both in code, so no command-line
+    pattern or permission setting can bypass them:
+    1. A test that opens the network must be marked `live`.
+    2. A `live` test runs only when FATHOM_ALLOW_LIVE=1."""
+    live = item.get_closest_marker("live") is not None
+    opens_network = "socket_enabled" in item.fixturenames or any(
+        item.get_closest_marker(name) for name in NETWORK_MARKERS
+    )
+    if opens_network and not live:
+        pytest.fail("A test that opens the network must also be marked live.", pytrace=False)
+    if live and os.environ.get("FATHOM_ALLOW_LIVE") != "1":
+        pytest.skip("live test: calls a real service, runs only with FATHOM_ALLOW_LIVE=1")
 
 
 def checked_test_db_url() -> str:
