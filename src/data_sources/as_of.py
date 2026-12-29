@@ -90,13 +90,14 @@ def newest_facts(reader: "LiveReader | BacktestReader") -> tuple[type[FinancialF
 
     The start of the period is part of the key: a report gives both the last three months and the
     year so far, and both end on the same day. "Missing" is left out as soon as any filing gives the
-    figure for a period with the same end.
+    figure for the same period, or, if the missing one has no start, for one with the same end.
     """
     fact, given = reader.rows(FinancialFact), reader.rows(FinancialFact)
     is_given = exists().where(
         given.cik == fact.cik,
         given.figure == fact.figure,
         given.period_end == fact.period_end,
+        or_(fact.period_start.is_(None), given.period_start == fact.period_start),
         given.value.is_not(None),
     )
     newest = newest_version(fact, fact.cik, fact.figure, fact.period_start, fact.period_end)
