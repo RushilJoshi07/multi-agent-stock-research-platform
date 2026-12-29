@@ -1,0 +1,96 @@
+"""Run the price pipeline by hand: python -m data_pipeline.cli <command>
+
+  ingest         store new prices up to the last completed session
+  refetch        fetch the whole history again and rewrite the adjusted prices
+  check-actions  look for new splits and dividends, and rewrite adjusted prices where needed
+
+Every ticker that failed is printed by name, and then the exit code is 1.
+"""
+
+import argparse
+import logging
+import sys
+from datetime import UTC, date, datetime
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from core.db import get_engine
+from data_pipeline.ingest.checks import iso_list
+from data_pipeline.ingest.runner import (
+    ActionsSummary,
+    IngestSummary,
+    check_corporate_actions,
+    full_refetch,
+    ingest_daily,
+)
+from data_pipeline.universe import all_tickers
+
+COMMANDS = {
+    "ingest": ingest_daily,
+    "refetch": full_refetch,
+    "check-actions": check_corporate_actions,
+}
+
+
+def main(
+    argv: list[str] | None = None,
+    now: datetime | None = None,
+    session_factory: sessionmaker[Session] | None = None,
+) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m data_pipeline.cli",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("command", choices=COMMANDS)
+    command = parser.parse_args(argv).command
+    now = now or datetime.now(tz=UTC)
+    session_factory = session_factory or sessionmaker(bind=get_engine())
+
+    with session_factory() as session:
+        tickers = all_tickers(session)
+    if not tickers:
+        print("No tickers are tracked, so there is nothing to do.")
+        return 1
+
+    summary = COMMANDS[command](tickers, now, session_factory)
+    if isinstance(summary, IngestSummary):
+        print_ingest(summary)
+    else:
+        print_actions(summary)
+    return 1 if summary.failed else 0
+
+
+def print_ingest(summary: IngestSummary) -> None:
+    print(f"Run {summary.run_id}, prices up to {summary.last_session}")
+    updated = {ticker: rows for ticker, rows in summary.rows_written.items() if rows}
+    print(
+        f"{len(updated)} updated ({sum(updated.values())} rows), "
+        f"{len(summary.rows_written) - len(updated)} already up to date, "
+        f"{len(summary.failed)} failed"
+    )
+    _print_each("Failed", summary.failed)
+    _print_each("Missing bars, not stored and not filled in", _dates(summary.missing_bars))
+    _print_each("Prices stored, metadata not updated", summary.metadata_errors)
+
+
+def print_actions(summary: ActionsSummary) -> None:
+    print(f"{len(summary.new_actions)} with new splits or dividends, {len(summary.failed)} failed")
+    _print_each("New splits or dividends", summary.new_actions)
+    _print_each("Failed", summary.failed)
+
+
+def _dates(by_ticker: dict[str, list[date]]) -> dict[str, str]:
+    return {ticker: iso_list(days) for ticker, days in by_ticker.items()}
+
+
+def _print_each(title: str, by_ticker: dict[str, object]) -> None:
+    if by_ticker:
+        print(f"{title}:")
+        for ticker, detail in by_ticker.items():
+            print(f"  {ticker}: {detail}")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(levelname)s %(message)s")
+    sys.exit(main())
