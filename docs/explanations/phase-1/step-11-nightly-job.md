@@ -116,7 +116,7 @@ failed on the first version: the prices stayed on two scales, 100 and 99.
 
 - The first took 7 minutes. 512 stocks were already up to date. Only the five companies that were bought
   failed, so the job ended as failed. That showed why those stocks need a mark.
-- The second, with the corrections of steps 12 and 13, took about 13 minutes, because it downloads five days for
+- The second, with the corrections of steps 12 and 13, took about 15 minutes, because it downloads five days for
   every stock again. No failure, no missing day, no value changed: the repair had just run. Exit code 0.
 
 **19:00 is too early for final numbers, and that is now handled.** Prices downloaded 2.6 hours after the
