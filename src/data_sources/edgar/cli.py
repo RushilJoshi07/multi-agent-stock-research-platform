@@ -3,23 +3,53 @@
   fetch     download and store the companies' filings, figures and margins
   coverage  how many of the companies have each figure in their newest report, from what is stored
 
-Uses DATABASE_URL. The exit code is 1 if a ticker is unknown, the
-SEC didn't answer, or an answer could not be stored.
+DATABASE_URL has to be set for the command itself; the one in .env is not used. The exit code is 1
+if a ticker is unknown, the SEC didn't answer, or an answer could not be stored.
 """
 
 import argparse
+import os
 import sys
 from collections import Counter
 from datetime import UTC, datetime
 
+from sqlalchemy import Engine, inspect, make_url
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from core.db import get_engine
+from core.db import make_engine
+from core.db_guard import OldDatabaseRefused
 from data_sources.as_of import LiveReader
 from data_sources.edgar.client import ContactMissing, edgar_client
 from data_sources.edgar.fetch import FetchSummary, fetch_financials
 from data_sources.edgar.read import UnknownCompany, latest_figure
 from data_sources.formats import Figure
+
+PRICES_ONLY = "fathom"  # the real database: it has no source tables
+TABLES_NEEDED = "financial_facts"
+
+
+class WrongDatabase(Exception):
+    """In one line, and never with the address: it contains the password."""
+
+
+def _engine() -> Engine:
+    address = os.environ.get("DATABASE_URL", "")
+    if not address:
+        raise WrongDatabase("Set DATABASE_URL in front of the command: there is no default.")
+    try:
+        url = make_url(address)
+        if PRICES_ONLY in (url.database, url.query.get("dbname")):
+            raise WrongDatabase("Use another database, not the database fathom.")
+        engine = make_engine(address)
+        ready = inspect(engine).has_table(TABLES_NEEDED)
+    except OldDatabaseRefused:
+        raise WrongDatabase("Refusing DATABASE_URL: it leads to the old project.") from None
+    except (SQLAlchemyError, ValueError) as exc:
+        raise WrongDatabase(f"DATABASE_URL can't be used ({type(exc).__name__}).") from None
+    if not ready:
+        raise WrongDatabase(f"The database {url.database} has no tables for this: migrate it.")
+    return engine
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,7 +61,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("fetch", "coverage"))
     parser.add_argument("tickers", nargs="+")
     args = parser.parse_args(argv)
-    session_factory = sessionmaker(bind=get_engine())
+    try:
+        session_factory = sessionmaker(bind=_engine())
+    except WrongDatabase as exc:
+        print(exc)
+        return 1
     if args.command == "coverage":
         with session_factory() as session:
             print_coverage(session, [ticker.upper() for ticker in args.tickers])

@@ -5,6 +5,7 @@ ever overwritten, so running it again only adds what is new.
 """
 
 import logging
+from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -240,6 +241,9 @@ def _add_facts(
         (row.accession_number, row.figure, row.period_start, row.period_end, row.concept): row
         for row in session.scalars(select(FinancialFact).where(FinancialFact.cik == cik))
     }
+    same: dict[tuple, list[FinancialFact]] = defaultdict(list)
+    for row in known.values():
+        same[row.accession_number, row.figure, row.period_start, row.period_end].append(row)
     kept = []
     for number, facts in rows.items():
         for fact in facts:
@@ -265,12 +269,28 @@ def _add_facts(
                 session.add(row)
                 stored.facts += value is not None
                 stored.missing += value is None
+                if fact.concept and value is None:
+                    stored.notes += [
+                        f"{number}: {fact.figure} up to {fact.period_end}: the stored value "
+                        f"{old.value} is now doubtful"
+                        for old in same[key[:-1]]
+                        if old.value is not None
+                    ]
             elif row.value != value:
                 # The same filing can't say something else later. Kept as first read, and named.
                 stored.notes.append(
                     f"{number}: {fact.figure} up to {fact.period_end} is now {value} at the SEC, "
                     f"stored is {row.value}"
                 )
+            elif fact.concept:
+                # Read as before, but another reading of it came in between. Rows are never added
+                # twice, so the later one stays the one that counts.
+                last = max(same[key[:-1]], key=lambda other: (other.stored_at, other.id))
+                if last is not row:
+                    stored.notes.append(
+                        f"{number}: {fact.figure} up to {fact.period_end}: read as {value}, but "
+                        f"{last.value} ({last.concept}) was stored later and still shown"
+                    )
             kept.append(row)
     session.flush()
     return kept

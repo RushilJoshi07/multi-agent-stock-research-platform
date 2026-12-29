@@ -4,19 +4,21 @@ A reader (as_of.LiveReader or BacktestReader) carries the moment, so nothing her
 data. Results from a BacktestReader must be shown with its label, and every result with its notes.
 """
 
-from collections import Counter
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from fractions import Fraction
+from itertools import takewhile
 
-from sqlalchemy import Select, and_, exists, func, or_, select
+from sqlalchemy import Select, and_, func, select
 
 from core.market_calendar import NEW_YORK
 from data_pipeline.db.models import CorporateActionLog
 from data_sources.as_of import BacktestReader, LiveReader, company_number, newest_version
 from data_sources.edgar.companies import TICKER_CHANGES
-from data_sources.edgar.figures import ALL_ZERO, period_about
+from data_sources.edgar.figures import ALL_ZERO, DOUBTFUL, period_about
 from data_sources.edgar.filings import ANNUAL_OR_QUARTERLY
 from data_sources.edgar.margins import NUMERATORS
 from data_sources.formats import Figure, Margin
@@ -43,7 +45,7 @@ class Reported:
     concept: str | None
     period_start: date | None
     period_end: date
-    row_id: int  # in financial_facts, or financial_ratios for a margin
+    row_id: int  # in financial_facts, or financial_ratios for a margin with a value
     form: str
     filed_date: date
     available_at: datetime
@@ -84,26 +86,16 @@ def figure_history(reader: Reader, ticker: str, figure: Figure) -> list[Reported
     list means that nothing was known at that moment, not that the company has none.
     """
     cik = _cik(reader, ticker)
-    fact, given, filing = (reader.rows(t) for t in (FinancialFact, FinancialFact, Filing))
-    # As as_of.newest_facts, with one difference: a doubtful value (missing, with the label it had)
-    # stays visible for its own period, even if the year so far, with the same end, is fine.
-    is_given = exists().where(
-        given.cik == fact.cik,
-        given.figure == fact.figure,
-        given.period_end == fact.period_end,
-        given.value.is_not(None),
-    )
-    query = newest_version(fact, fact.period_start, fact.period_end).where(
-        fact.cik == cik,
-        fact.figure == figure,
-        or_(fact.value.is_not(None), fact.concept.is_not(None), ~is_given),
-    )
-    rows = reader.session.execute(_with_filing(query, fact, filing)).all()
     empty = _all_zero(reader, cik)
     splits = _splits(reader, ticker, cik) if figure in EPS else []
     found = []
-    for row, source in rows:
-        notes = [ALL_ZERO] if row.accession_number in empty else []
+    for row, source, passed in _newest_versions(reader, cik, figure):
+        notes = [
+            f"the {later.form} of {later.filed_date} is doubtful about it: {doubt.missing_reason}"
+            for doubt, later in passed
+        ]
+        if row.accession_number in empty:
+            notes.append(ALL_ZERO)
         if figure in EPS:
             notes.append(AS_FILED)
             notes += [
@@ -119,6 +111,50 @@ def figure_history(reader: Reader, ticker: str, figure: Figure) -> list[Reported
     return _newest_first(found)
 
 
+Version = tuple[FinancialFact, Filing]
+
+
+def _newest_versions(
+    reader: Reader, cik: str, figure: Figure
+) -> Iterator[tuple[FinancialFact, Filing, list[Version]]]:
+    """For every period the version that counts, and the doubts that were passed over for it.
+
+    The newest first, as in as_of.newest_version. The rules for doubts are why this isn't
+    as_of.newest_facts:
+    - a doubt hides an earlier value of the same filing, which was read again, or one that another
+      filing gave under the same label. A value under another label isn't touched by it;
+    - "missing", without a label, counts only if nothing else is known for the same end.
+    """
+    fact, filing = reader.rows(FinancialFact), reader.rows(Filing)
+    query = select(fact).where(fact.cik == cik, fact.figure == figure)
+    query = query.order_by(fact.available_at.desc(), fact.stored_at.desc(), fact.id.desc())
+    periods: dict[tuple, list[Version]] = defaultdict(list)
+    lacking: dict[date, Version] = {}
+    for row, source in reader.session.execute(_with_filing(query, fact, filing)):
+        if row.concept is None:
+            lacking.setdefault(row.period_end, (row, source))
+        else:
+            periods[row.period_start, row.period_end].append((row, source))
+    for versions in periods.values():
+        doubts = list(takewhile(lambda version: version[0].value is None, versions))
+        value = next(iter(versions[len(doubts) :]), None)
+        if value and not any(_hides(doubt, value[0]) for doubt, _ in doubts):
+            yield *value, doubts
+        else:
+            yield *versions[0], []
+    known = {end for _, end in periods}
+    for end, version in lacking.items():
+        if end not in known:
+            yield *version, []
+
+
+def _hides(doubt: FinancialFact, value: FinancialFact) -> bool:
+    return (
+        doubt.accession_number == value.accession_number
+        or doubt.concept == DOUBTFUL + value.concept
+    )
+
+
 def latest_figure(reader: Reader, ticker: str, figure: Figure) -> Latest:
     """What the newest report says about the figure. Never an older value in its place."""
     report, end = _newest_report(reader, _cik(reader, ticker))
@@ -132,13 +168,45 @@ def latest_figure(reader: Reader, ticker: str, figure: Figure) -> Latest:
 
 
 def margin_history(reader: Reader, ticker: str, margin: Margin) -> list[Reported]:
-    """The same as figure_history. The link is that of the filing both figures come from."""
-    ratio, fact, filing = (reader.rows(t) for t in (FinancialRatio, FinancialFact, Filing))
+    """The same as figure_history. The link is that of the filing both figures come from.
+
+    Two filings are never mixed. So if a later one restated only one of the figures, the margin
+    stays as it was, with a note. If one of them is doubtful now, the margin is missing.
+    """
+    ratio, filing = reader.rows(FinancialRatio), reader.rows(Filing)
+    top, bottom = reader.rows(FinancialFact), reader.rows(FinancialFact)
     query = newest_version(ratio, ratio.period_start, ratio.period_end)
     query = query.where(ratio.cik == _cik(reader, ticker), ratio.ratio == margin)
-    query = query.join(fact, fact.id == ratio.numerator_id)
-    rows = reader.session.execute(_with_filing(query, fact, filing)).all()
-    return _newest_first([_reported(reader, r.ratio, r, f, None, None, None, []) for r, f in rows])
+    query = query.join(top, top.id == ratio.numerator_id)
+    query = query.join(bottom, bottom.id == ratio.denominator_id)
+    query = _with_filing(query, top, filing).add_columns(top.value, bottom.value)
+
+    figures = (Figure.REVENUE, NUMERATORS[margin])
+    newest = {
+        figure: {
+            (row.period_start, row.period_end): row
+            for row in figure_history(reader, ticker, figure)
+        }
+        for figure in figures
+    }
+    found = {
+        period: replace(row, name=margin, missing_reason=f"{figure}: {row.missing_reason}")
+        for figure in figures
+        for period, row in newest[figure].items()
+        if row.value is None and row.period_start
+    }
+    for row, source, profit, revenue in reader.session.execute(query):
+        period = (row.period_start, row.period_end)
+        if period in found:
+            continue
+        notes = [
+            f"made from figures filed on {source.filed_date}; the {now.form} of {now.filed_date} "
+            f"gives another {figure}"
+            for figure, used in zip(figures, (revenue, profit), strict=True)
+            if (now := newest[figure].get(period)) and now.value != used
+        ]
+        found[period] = _reported(reader, margin, row, source, None, None, None, notes)
+    return _newest_first(list(found.values()))
 
 
 def latest_margin(reader: Reader, ticker: str, margin: Margin) -> Latest:

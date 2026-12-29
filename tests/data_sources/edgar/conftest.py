@@ -49,6 +49,13 @@ def edgar(
 
 
 @pytest.fixture
+def database_url(session_factory: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch) -> None:
+    """The commands use the test database."""
+    url = session_factory.kw["bind"].url
+    monkeypatch.setenv("DATABASE_URL", url.render_as_string(hide_password=False))
+
+
+@pytest.fixture
 def submissions() -> Callable:
     """Made up. Each filing: (number, form, filing date, acceptance time, report date)."""
 

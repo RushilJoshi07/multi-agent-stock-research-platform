@@ -121,13 +121,12 @@ def test_an_unreadable_answer_stops_only_that_company(
 
 
 def test_an_answer_the_database_refuses_stops_only_that_company(
-    web, edgar, tickers, oracle, submissions, company_facts, session_factory, monkeypatch, capsys
+    web, edgar, tickers, oracle, submissions, company_facts, database_url, monkeypatch, capsys
 ) -> None:
     huge = company_facts(("Revenues", 10**30, "2026-09-01", "2026-11-30"), cik=19617)
     report = ("made-up-1", "10-Q", "2026-12-15", "2026-12-15T21:00:00.000Z", "2026-11-30")
     tickers["98"] = {"cik_str": "no number", "ticker": "ODD", "title": "Odd"}
     web.reply(tickers, submissions("19617", report), huge, *oracle)
-    monkeypatch.setattr(cli, "get_engine", lambda: session_factory.kw["bind"])
     monkeypatch.setattr(cli, "edgar_client", lambda sessions: edgar)
     assert cli.main(["fetch", "ODD", "JPM", "ORCL"]) == 1
     printed = capsys.readouterr().out
@@ -381,9 +380,8 @@ def test_a_company_that_was_never_fetched_is_an_error(session_factory) -> None:
 
 
 def test_the_commands_print_what_was_found(
-    web, edgar, tickers, oracle, session_factory, monkeypatch, capsys
+    web, edgar, tickers, oracle, database_url, monkeypatch, capsys
 ) -> None:
-    monkeypatch.setattr(cli, "get_engine", lambda: session_factory.kw["bind"])
     monkeypatch.setattr(cli, "edgar_client", lambda sessions: edgar)
     web.reply(tickers, *oracle)
     assert cli.main(["fetch", "ORCL"]) == 0

@@ -25,6 +25,9 @@ from data_sources.formats import Figure
 
 NO_LABEL = "the filing has none of the labels accepted for this figure"
 ONLY_PARTS = "given only in parts"
+# Before the label of a doubtful figure, so that its row never has the key of an accepted one. If a
+# rule changes, both rows exist, and the one stored last counts.
+DOUBTFUL = "doubtful:"
 ALL_ZERO = "every figure in this filing is zero, as from a company without a business yet"
 
 Period = tuple[date | None, date]
@@ -36,7 +39,7 @@ class Doubt:
     """A figure that was left out, with the label that would have been used."""
 
     reason: str
-    concept: str
+    label: str
 
 
 Doubts = dict[tuple[Figure, Period], Doubt]
@@ -147,7 +150,9 @@ def missing_figures(facts: list[FactRead], doubts: Doubts, end: date | None) -> 
     """A row without a value for every doubtful figure, and for every other one that the filing
     doesn't give for its own period, ending on `end`. None if that period isn't known."""
     missing = [
-        FactRead(figure, None, start, day, concept=doubt.concept, missing_reason=doubt.reason)
+        FactRead(
+            figure, None, start, day, concept=DOUBTFUL + doubt.label, missing_reason=doubt.reason
+        )
         for (figure, (start, day)), doubt in doubts.items()
     ]
     if end is None:
