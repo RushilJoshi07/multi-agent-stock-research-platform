@@ -40,10 +40,14 @@ class PriceBar(Base):
   AAPL row for the same day. Running the same download twice can't create duplicates.
 - **`Numeric(18, 6)`, not a float.** A float can't hold 0.1 exactly. Numeric stores the decimal
   digits as written, which matters when a later check asks "does this number equal the stored one?"
-- **`raw_` and `adj_` side by side.** Say a stock closes at 400 and then splits 4-for-1. The raw
-  close stays 400, because that is what people paid that day. The adjusted close becomes 100, so
-  the split doesn't look like a 75% crash. Keeping only one of them loses either the truth or the
-  usable history.
+- **`raw_` and `adj_` side by side.** `adj_` is corrected for splits and dividends, so a 4-for-1
+  split doesn't look like a 75% crash. `raw_` is not corrected for dividends. **`raw_` is not always
+  the price people paid, though.** Yahoo's "raw" history is already corrected for every split that
+  happened before the download. Example from the restored data: Apple's `raw_close` for 6 June 2014
+  is 23.06. It traded near 645 that day, before a 7-for-1 and a 4-for-1 split (23.056 × 28 ≈ 645.6).
+  Splits after a row was stored don't change its `raw_` values, so those rows do keep the price as
+  traded. Never compare `raw_` values across a split without checking the splits in
+  `corporate_actions_log`.
 - **`fetched_at`.** When Fathom learned this row. Sacred Gate 1 (no lookahead) needs it.
 
 ### `migrations/env.py`: how Alembic reaches the database
