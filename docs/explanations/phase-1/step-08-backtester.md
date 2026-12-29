@@ -110,9 +110,22 @@ return BASE_ALPHA / max(1, n_tests)
 The usual line for "probably not luck" is p below 0.05. When this is the tenth idea tested, the line
 moves to 0.05 / 10 = 0.005.
 
-**Callers of the luck test need at least `n_tests / 0.05` random runs.** With fewer, even the best
-possible p-value is above the line, so nothing can pass. For 20 ideas that is 400 runs, not the
-default 300.
+**The number of random runs has to grow with the number of ideas.** The best p-value that 300 runs can
+give is 1/301, about 0.0033. The line for the 16th idea is 0.05 / 16 = 0.0031. So with 300 runs the
+16th idea can't pass, however good it is. Two things in `significance.py` deal with that:
+
+- `test_significance(..., n_tests=16)` works out the line itself and runs 300 random versions **per idea
+  tested**, here 4,800. The p-value then stays as precise around the stricter line as it was before.
+- If a caller asks for fewer runs, the `verdict` says so:
+
+| p-value | Runs | Line | Verdict |
+| --- | --- | --- | --- |
+| 0.0033 | 300 | 0.05 | significant |
+| 0.0033 | 300 | 0.0031 | **not enough random runs to judge** |
+| 0.2 | 4,800 | 0.0031 | not significant |
+
+"Not significant" is a statement about the rule. In the second row it would be a statement about the
+test, dressed up as one about the rule. So the code never says it when passing was impossible.
 
 ### Skipped as routine
 
@@ -265,8 +278,9 @@ shapes, four indicators (`CRSI`, `HILOL`, `HILOS`, `QQES`) gave too few values t
 ### Also not proven
 
 - Real prices. The tests use made-up ones.
-- Real trading costs. There is a commission, but no gap between buying and selling prices, and no
-  effect from large orders.
+- Real trading costs. A commission is charged, but not the gap between buying and selling prices
+  (spread), nor the worse price a large order gets (slippage). Until both are added, every result has
+  to be read as **"before trading costs"**.
 - Adjusted prices. The backtester reads prices adjusted for later splits and dividends. A rule about
   percentages isn't affected by a split. A rule like "buy below $50" is, because the old prices were
   rewritten afterwards.
@@ -289,10 +303,9 @@ and uses made-up prices, so it is strong evidence, not a proof.
 bell-shaped. Daily prices aren't: calm days cluster together, and so do wild ones. Random entries on
 the same real price path need neither assumption.
 
-**What is the weakest part of the luck test?** The number of random runs. With 300, the smallest
-possible p-value is 1/301, about 0.0033. From the 16th idea on, the line is lower than that, so
-nothing can pass. The caller must ask for at least `n_tests / 0.05` runs, and nothing enforces that
-yet.
+**What is the weakest part of the luck test?** The count of ideas. The line and the number of random
+runs both follow from `n_tests`, and the caller has to supply it. Nothing in Fathom counts yet. A
+caller that leaves it out is judged as if this were the first idea.
 
 ## 7. What comes next
 

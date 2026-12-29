@@ -11,6 +11,8 @@ docs/plans/stage-4-plan.md "Decision 1" — not repeated here.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, ConfigDict, computed_field
@@ -23,9 +25,27 @@ from backtester.strategies.random_entry_strategy import (
     make_random_entry_strategy,
 )
 from backtester.strategies.rule_strategy import make_rule_strategy
+from research_stats.multiple_comparisons import BASE_ALPHA, corrected_threshold
 
-_DEFAULT_N_RESAMPLES = 300
+# Random runs per rule tested so far. The first rule gets 300. The threshold shrinks as more rules
+# are tested, so the number of runs grows with it and the p-value stays as precise around it.
+RUNS_PER_TEST = 300
 _MAX_RETRIES_PER_DRAW = 20
+
+
+def resamples_for(threshold: float) -> int:
+    """How many random runs a test against `threshold` gets when the caller doesn't say."""
+    return math.ceil(round(RUNS_PER_TEST * BASE_ALPHA / threshold, 6))
+
+
+def verdict(p_value: float | None, n_resamples: int, threshold: float) -> str:
+    """What may be said about a rule. A p-value can't be below 1 / (n_resamples + 1). If even that
+    isn't below the threshold, no rule could have passed, and failing means nothing."""
+    if p_value is None:
+        return "nothing to judge"
+    if 1 / (n_resamples + 1) >= threshold:
+        return "not enough random runs to judge"
+    return "significant" if p_value < threshold else "not significant"
 
 
 class SignificanceResult(BaseModel):
@@ -39,6 +59,9 @@ class SignificanceResult(BaseModel):
     observed_num_trades: int
     p_value: float | None
     n_resamples: int
+    # The p-value has to be below this: 0.05 shared between all the rules tested so far.
+    threshold: float
+    verdict: str
     null_mean_sharpe: float | None
     null_std_sharpe: float | None
     null_mean_trades: float | None
@@ -56,8 +79,9 @@ def test_significance(
     ticker: str = "",
     commission: float | None = None,
     cash: float | None = None,
-    n_resamples: int = _DEFAULT_N_RESAMPLES,
+    n_resamples: int | None = None,
     seed: int = 0,
+    n_tests: int = 1,
 ) -> SignificanceResult:
     """Test whether rule's real Sharpe ratio beats n_resamples randomized-entry
     controls matched on exit logic and trade frequency.
@@ -82,12 +106,19 @@ def test_significance(
     p-value. The same goes for a Sharpe ratio that can't be computed, except
     that no_trades is False.
 
+    n_tests is how many rules have been tested so far, this one included. It sets the
+    threshold and, unless n_resamples is given, the number of controls (300 per
+    rule). The caller has to count: nothing in Fathom does yet.
+
     Raises ValueError if a random-entry control can't produce a usable Sharpe
     ratio (which needs at least one trade) within _MAX_RETRIES_PER_DRAW attempts
     (observed_num_trades is likely too low relative to the data length for this
     to be meaningful, or every anchor's historical gap was too short to fit a
     valid entry).
     """
+    threshold = corrected_threshold(n_tests)
+    if n_resamples is None:
+        n_resamples = resamples_for(threshold)
     kwargs: dict[str, float] = {}
     if commission is not None:
         kwargs["commission"] = commission
@@ -101,6 +132,8 @@ def test_significance(
             observed_num_trades=observed.num_trades,
             p_value=None,
             n_resamples=0,
+            threshold=threshold,
+            verdict=verdict(None, 0, threshold),
             null_mean_sharpe=None,
             null_std_sharpe=None,
             null_mean_trades=None,
@@ -155,6 +188,8 @@ def test_significance(
         observed_num_trades=observed.num_trades,
         p_value=mc.pvalue.item(),
         n_resamples=n_resamples,
+        threshold=threshold,
+        verdict=verdict(mc.pvalue.item(), n_resamples, threshold),
         null_mean_sharpe=float(np.mean(null_dist)),
         null_std_sharpe=float(np.std(null_dist)),
         null_mean_trades=float(np.mean(trade_counts)),
