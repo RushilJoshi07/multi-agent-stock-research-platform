@@ -17,5 +17,5 @@ reading order. Every commit also has a short note in [commits/](commits/).
 | [07 Time zones](step-07-time-zones.md) | Proves the old timestamps were New York time and turns them into exact instants. | 4 | `be767de` |
 | [08 Backtester](step-08-backtester.md) | Replays a trading rule on old prices without seeing the future, says "no trades" cleanly, and tests whether a result could be luck. | 5b, 6b, 7b | `f185e8d`, `7d35930`, `75bd841`, `554ca67`, `c3e0a4c`, `18f1a60`, merge `dfa8beb` |
 | [09 Price pipeline](step-09-price-pipeline.md) | Downloads new prices, handles splits and dividends, and stores the S&P 500 list. | 5a, 6a, 7a | `814aaaa`, `a5dbc51`, `f5a1677`, `4bc2efe`, `d1c286c`, merge `34ab81d` |
-| [10 Catch-up](step-10-catch-up.md) | Brings the prices from 8 September to 28 December 2026 and updates the S&P 500 list. | 8 | no code |
-| [11 Nightly job](step-11-nightly-job.md) | Brings prices up to date by itself every evening. Written and tested, not yet installed. | 9 | `2ae374d` |
+| [10 Catch-up](step-10-catch-up.md) | Brings the prices from 8 September to 28 December 2026 and updates the S&P 500 list. | 8 | `550e67c` (no code) |
+| [11 Nightly job](step-11-nightly-job.md) | Brings prices up to date by itself every evening. Written and tested, not yet installed. | 9 | `2ae374d`, `ab37b20` |
