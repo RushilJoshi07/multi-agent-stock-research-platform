@@ -114,6 +114,10 @@ is from the last trading day; a backtest with zero trades returns a clean result
   files instead. Resolved 2026-10-24: in the next session all three appeared in the skill list,
   and `explanation-writer` (step 6 explainer, Phase 0 summary) and `phase-gate` (Phase 0 gate)
   ran through the Skill tool. They load in a new session, not in the session that creates them.
+- `raw_*` prices are not always the prices as traded. Yahoo adjusts them for every split before the
+  download (AAPL 2014-06-06 is stored as 23.06; it traded near 645). Rows stored before a later
+  split keep their old scale, so `raw_*` can change scale at that split. Use `adj_*` for returns.
+  Before showing a historical "raw" price to a user, decide how to undo the splits.
 - Phase 6: the old-database guard (`src/core/db_guard.py`) allows port 5432 only for the Compose
   host `postgres`. A managed production database (e.g. Amazon RDS) normally listens on 5432 under
   its own host name, so the guard will refuse it. Phase 6 must allow that one host explicitly, by
