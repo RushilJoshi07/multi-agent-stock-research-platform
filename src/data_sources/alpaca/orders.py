@@ -8,7 +8,7 @@ order carries a number made from the decision it belongs to, and the order of wo
 2. ask Alpaca for the number, always. If it has the order, store its answer and stop. If this
    database never sent one, the order is somebody else's: OrderConflict;
 3. if a try was made in the last WAIT_BEFORE_SENDING_AGAIN, stop: it may still be on its way;
-4. store "sending", then send once;
+4. store "sending", then send once. The checks and this row are one step with a lock of its own;
 5. store what Alpaca says. No clear answer: ask for the number, and if that doesn't help either,
    store "unknown" and raise OrderUnclear. The next call starts at 2.
 
@@ -27,7 +27,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -115,29 +115,50 @@ class PaperOrders:
         no sense, before anything is stored or sent.
         """
         order = _checked(decision_id, ticker, side, quantity, order_type, limit_price)
-        sending = False
         try:
             with self._one_at_a_time(order):
                 self._intend(order)
-                rows = self._rows(order)
-                sent_before = any(row.status == SENDING for row in rows)
+                known = len(self._rows(order))
                 try:
-                    return self._look_up(order, sent_before)
+                    return self._look_up(order)
                 except NotFound:
-                    self._check_that_it_may_be_sent(order, rows)
+                    first = self._note_the_try(order, known)
                 except (SourceUnavailable, _Unreadable) as exc:
-                    raise OrderUnclear(f"not sent, because the check failed: {exc}") from exc
-                sending = True
-                return self._send(order, first=not sent_before)
+                    raise OrderUnclear(
+                        f"nothing sent by this call, because the check failed: {exc}"
+                    ) from exc
+                return self._send(order, first)
         except SQLAlchemyError as exc:
-            if not sending:
-                raise
+            # Also before anything is sent: an earlier call may have sent it, and a plain database
+            # error would look as if there were no order.
             raise OrderUnclear(
-                f"the database failed while the order was sent: {type(exc).__name__}"
+                f"the database failed, so this call can't say whether there is an order: "
+                f"{type(exc).__name__}"
             ) from exc
 
+    def _note_the_try(self, order: _Order, known: int) -> bool:
+        """Alpaca says it doesn't have the order. Check with fresh rows that it may be sent, and
+        store "sending", in one step. Returns whether this is the first try.
+
+        The outer lock isn't enough here. It hangs on a connection that waits while Alpaca answers,
+        and if Postgres restarts meanwhile, another run gets in. So this step has a lock of its own,
+        in the transaction that writes the row."""
+        with self._session_factory.begin() as session:
+            session.execute(_lock(order, 1))
+            rows = list(session.scalars(_rows_of(order)))
+            if len(rows) != known:
+                raise OrderUnclear(
+                    "nothing sent by this call: another run worked on this decision meanwhile, so "
+                    "Alpaca's answer may be out of date"
+                )
+            self._check_that_it_may_be_sent(order, rows)
+            first = not any(row.status == SENDING for row in rows)
+            now = self._clock()
+            session.add(PaperOrder(**vars(order), status=SENDING, available_at=now, fetched_at=now))
+        return first
+
     def _check_that_it_may_be_sent(self, order: _Order, rows: list[PaperOrder]) -> None:
-        """Alpaca says it doesn't have the order. Raises unless it is safe to send it now."""
+        """Raises unless it is safe to send an order that Alpaca says it doesn't have."""
         for row in rows:
             if row.status == REFUSED:
                 raise OrderRefused(row.detail)
@@ -153,7 +174,8 @@ class PaperOrders:
         # Also stops here if our clock went back since then.
         if self._clock() - tries[-1].available_at < WAIT_BEFORE_SENDING_AGAIN:
             raise OrderUnclear(
-                f"not sent again: the try at {tries[-1].available_at} may still be on its way"
+                f"nothing sent by this call: the try at {tries[-1].available_at} may still be on "
+                "its way"
             )
         if rows[-1].status == REFUSAL_NOT_CONFIRMED:
             self._store(order, REFUSED, detail=rows[-1].detail)
@@ -170,7 +192,6 @@ class PaperOrders:
         }
         if order.limit_price is not None:
             body["limit_price"] = _plain(order.limit_price)
-        self._store(order, SENDING)
         try:
             return self._store_answer(order, self._client.send(ORDERS, body))
         except (SourceUnavailable, _Unreadable) as exc:
@@ -191,12 +212,12 @@ class PaperOrders:
         self._store(order, status, detail=detail)
         raise (OrderRefused if status == REFUSED else OrderUnclear)(detail)
 
-    def _look_up(self, order: _Order, sent_before: bool = True) -> PaperOrder:
+    def _look_up(self, order: _Order) -> PaperOrder:
         """Alpaca's order with our number, stored. Raises NotFound if it has none. NOT CONFIRMED:
         that it answers 404 then; its documentation doesn't say. Any other answer sends nothing."""
         question = {"client_order_id": order.client_order_id}
         answer = self._client.get(ORDER_BY_OUR_NUMBER, question)
-        return self._store_answer(order, answer, sent_before)
+        return self._store_answer(order, answer)
 
     @contextmanager
     def _one_at_a_time(self, order: _Order) -> Iterator[None]:
@@ -204,9 +225,7 @@ class PaperOrders:
         lock goes away with the connection, so a killed run leaves nothing locked. The rows are
         stored in transactions of their own."""
         with self._session_factory.begin() as session:
-            session.execute(
-                select(func.pg_advisory_xact_lock(func.hashtextextended(order.client_order_id, 0)))
-            )
+            session.execute(_lock(order, 0))
             yield
 
     # Rows. Read directly and not through as_of: this module acts now, and asks nothing about the
@@ -230,15 +249,9 @@ class PaperOrders:
 
     def _rows(self, order: _Order) -> list[PaperOrder]:
         with self._session_factory() as session:
-            return list(
-                session.scalars(
-                    select(PaperOrder)
-                    .where(PaperOrder.client_order_id == order.client_order_id)
-                    .order_by(PaperOrder.id)
-                )
-            )
+            return list(session.scalars(_rows_of(order)))
 
-    def _store_answer(self, order: _Order, answer: Answer, sent_before: bool = True) -> PaperOrder:
+    def _store_answer(self, order: _Order, answer: Answer) -> PaperOrder:
         given = _read(answer.data)
         different = [
             name
@@ -246,7 +259,8 @@ class PaperOrders:
             if given.pop(name) != value
         ]
         problem = None
-        if not sent_before:
+        # Fresh rows: another run may have sent it since this one began.
+        if not any(row.status == SENDING for row in self._rows(order)):
             # Perhaps restored from a copy, or built anew. The order may look right, but nobody here
             # knows who sent it and when.
             problem = "Alpaca has an order under this number that this database never sent"
@@ -260,13 +274,10 @@ class PaperOrders:
     def _store(
         self, order: _Order, status: str, answer: Answer | None = None, **learned: Any
     ) -> PaperOrder:
-        """Add what was learned, unless the newest row already says exactly that. Every try to send
-        gets its own row, because its time decides when the next one is allowed."""
+        """Add what was learned, unless the newest row already says exactly that."""
         news = {"status": status, **learned}
         newest = self._rows(order)[-1]
-        if status != SENDING and all(
-            getattr(newest, name) == value for name, value in news.items()
-        ):
+        if all(getattr(newest, name) == value for name, value in news.items()):
             return newest
         learned_at = answer.fetched_at if answer else self._clock()
         row = PaperOrder(
@@ -283,6 +294,20 @@ class PaperOrders:
 
 class _Unreadable(Exception):
     """Alpaca answered something that isn't an order. The order may exist all the same."""
+
+
+def _lock(order: _Order, which: int) -> Select:
+    """Waits for lock 0 (a whole run) or 1 (noting a try) of this order. Ends with the
+    transaction."""
+    return select(func.pg_advisory_xact_lock(func.hashtextextended(order.client_order_id, which)))
+
+
+def _rows_of(order: _Order) -> Select:
+    return (
+        select(PaperOrder)
+        .where(PaperOrder.client_order_id == order.client_order_id)
+        .order_by(PaperOrder.id)
+    )
 
 
 def client_order_id(decision_id: UUID) -> str:

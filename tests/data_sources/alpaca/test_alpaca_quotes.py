@@ -146,6 +146,9 @@ def test_a_crossed_quote_is_returned_as_it_came_with_a_note(ask) -> None:
         pytest.param((24, 17), (26, 20), False, id="nothing-opened-on-the-weekend"),
         pytest.param((28, 20), (28, 23), False, id="mondays-quote-in-the-evening"),
         pytest.param((28, 20), (29, 14), False, id="mondays-quote-early-on-tuesday"),
+        pytest.param((29, 13, 5), (29, 20), True, id="from-before-todays-open-in-the-afternoon"),
+        pytest.param((29, 13, 5), (29, 14, 29), False, id="from-before-todays-open-before-it"),
+        pytest.param((29, 14, 30), (29, 20), False, id="from-the-moment-of-the-open"),
         # 01:00 UTC on the 29th is still the 28th in New York.
         pytest.param((29, 1), (29, 15), True, id="the-day-is-new-yorks"),
     ],

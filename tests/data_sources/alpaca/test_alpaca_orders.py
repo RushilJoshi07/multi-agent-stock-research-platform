@@ -5,14 +5,16 @@ there, and so assumed: that a lookup for an unknown number answers 404, and that
 is refused. The tests with SloppyBroker don't rely on the second.
 """
 
+import contextlib
 import threading
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 import requests
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import OperationalError
 
 from data_sources.alpaca import orders as orders_module
@@ -271,7 +273,7 @@ def test_an_order_that_lands_after_the_retry_looked_is_still_the_only_one(
     with pytest.raises(OrderUnclear):
         place()
     clock.ahead = timedelta(minutes=2)
-    with pytest.raises(OrderUnclear, match="not sent again"):
+    with pytest.raises(OrderUnclear, match="nothing sent by this call"):
         place()
     broker.land()
     clock.ahead = timedelta(minutes=30)
@@ -281,7 +283,7 @@ def test_an_order_that_lands_after_the_retry_looked_is_still_the_only_one(
 
 def test_nothing_is_sent_while_the_check_fails(broker, place, clock) -> None:
     broker.get = ["lost"] * 4
-    with pytest.raises(OrderUnclear, match="not sent"):
+    with pytest.raises(OrderUnclear, match="nothing sent by this call"):
         place()
     assert broker.calls.count("POST") == 0
     broker.post, broker.get = ["answer lost"], [None, *["lost"] * 4]
@@ -290,7 +292,7 @@ def test_nothing_is_sent_while_the_check_fails(broker, place, clock) -> None:
     clock.ahead = WAIT_BEFORE_SENDING_AGAIN
     for trouble in (["lost"] * 4, [(200, {"message": "sorry"})]):
         broker.get = trouble
-        with pytest.raises(OrderUnclear, match="not sent"):
+        with pytest.raises(OrderUnclear, match="nothing sent by this call"):
             place()
     assert place().status == "accepted"
     assert (broker.calls.count("POST"), len(broker.orders)) == (1, 1)
@@ -336,14 +338,22 @@ def test_a_database_that_fails_after_sending_leaves_it_unclear(
     assert len(broker.orders) == 1
 
 
-def test_a_database_that_fails_before_sending_is_a_plain_error(broker, place, monkeypatch) -> None:
+@pytest.mark.parametrize("step", ["_intend", "_rows"])
+def test_a_database_error_on_a_repeat_never_looks_like_an_order_that_was_not_sent(
+    broker, place, monkeypatch, step
+) -> None:
+    """The first run sent the order. A plain database error now would invite somebody to buy again
+    under a new decision."""
+    broker.post = ["late"]
+    with pytest.raises(OrderUnclear):
+        place()
+
     def fail(*_):
         raise OperationalError("SELECT", {}, Exception("connection lost"))
 
-    monkeypatch.setattr(PaperOrders, "_intend", fail)
-    with pytest.raises(OperationalError):
+    monkeypatch.setattr(PaperOrders, step, fail)
+    with pytest.raises(OrderUnclear, match="database"):
         place()
-    assert broker.calls == []
 
 
 # Refused
@@ -559,7 +569,7 @@ def test_the_wait_starts_anew_after_a_second_kill(broker, place, session_factory
             place()
     assert statuses(session_factory) == ["intended", "sending", "sending"]
     clock.ahead += timedelta(minutes=5)
-    with pytest.raises(OrderUnclear, match="not sent again"):
+    with pytest.raises(OrderUnclear, match="nothing sent by this call"):
         place()
     assert broker.calls.count("POST") == 2
 
@@ -587,6 +597,110 @@ def test_two_runs_at_once_send_one_order(broker, place) -> None:
     first.join(10)
     second.join(10)
     assert (waiting, results, len(broker.orders)) == (True, ["accepted", "accepted"], 1)
+
+
+def end_the_connection_with_the_lock(engine) -> None:
+    """What a restart of Postgres does to a run that is waiting for Alpaca."""
+    with engine.begin() as connection:
+        ended = connection.execute(
+            text(
+                "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' "
+                "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+            )
+        ).all()
+    assert ended == [(True,)]
+
+
+@pytest.mark.parametrize("trouble", [None, "late", "lost"])
+@pytest.mark.parametrize("seen", ["before the second run", "after the second run"])
+def test_a_run_that_lost_its_lock_does_not_send_after_another(
+    broker, place, session_factory, migrated_engine, clock, trouble, seen
+) -> None:
+    broker.post = [trouble]
+    real, inside = broker.find, []
+
+    def find(params):
+        if inside:
+            return real(params)
+        inside.append(1)
+        early = real(params)
+        end_the_connection_with_the_lock(migrated_engine)
+        try:
+            place()
+        except OrderUnclear:
+            pass
+        return early if seen == "before the second run" else real(params)
+
+    broker.find = find
+    with pytest.raises(OrderUnclear):
+        place()
+    assert broker.calls.count("POST") == 1
+    assert "conflict" not in statuses(session_factory)
+    broker.land()
+    clock.ahead = WAIT_BEFORE_SENDING_AGAIN
+    assert place().status == "accepted"
+    assert len(broker.orders) == 1
+
+
+def test_an_answer_from_before_another_run_is_not_used(
+    broker, place, session_factory, clock, monkeypatch
+) -> None:
+    """The computer slept between the question and the sending, longer than the wait. In between
+    another run sent the order, so "Alpaca doesn't have it" is out of date."""
+    monkeypatch.setattr(PaperOrders, "_one_at_a_time", lambda *_: nullcontext())
+    real, inside = broker.find, []
+
+    def find(params):
+        early = real(params)
+        if not inside:
+            inside.append(1)
+            place()
+            clock.ahead = timedelta(hours=1)
+        return early
+
+    broker.find = find
+    with pytest.raises(OrderUnclear, match="nothing sent by this call"):
+        place()
+    assert len(broker.orders) == 1
+    assert statuses(session_factory) == ["intended", "sending", "accepted"]
+
+
+def test_checking_and_noting_a_try_is_one_step(broker, place, monkeypatch) -> None:
+    """Two runs without the outer lock, both told "not there" by Alpaca, check at the same time."""
+    monkeypatch.setattr(PaperOrders, "_one_at_a_time", lambda *_: nullcontext())
+    both_asked, both_checked = threading.Barrier(2), threading.Barrier(2)
+    real_find, real_check = broker.find, PaperOrders._check_that_it_may_be_sent
+    first_questions = []
+
+    def find(params):
+        answer = real_find(params)
+        first_questions.append(1)
+        if len(first_questions) <= 2:
+            both_asked.wait(10)
+        return answer
+
+    def check(*args):
+        real_check(*args)
+        # With the inner lock the other run can't get here, and this one goes on alone.
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_checked.wait(0.5)
+
+    broker.find = find
+    monkeypatch.setattr(PaperOrders, "_check_that_it_may_be_sent", check)
+    results = []
+
+    def run() -> None:
+        try:
+            results.append(place().status)
+        except OrderUnclear:
+            results.append("unclear")
+
+    runs = [threading.Thread(target=run) for _ in range(2)]
+    for thread in runs:
+        thread.start()
+    for thread in runs:
+        thread.join(15)
+    assert (sorted(results), len(broker.orders)) == (["accepted", "unclear"], 1)
 
 
 # What makes no sense is refused before anything happens

@@ -6,7 +6,7 @@ A quote can look wrong and still be what the exchange said. It is stored as it c
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -88,11 +88,11 @@ def notes(quote: Quote, at: datetime) -> tuple[str, ...]:
     """What a reader at `at` has to know before using this quote."""
     found = []
     quoted_at = quote.available_at.astimezone(NEW_YORK)
-    opened = _last_opening_day(at)
-    if quoted_at.date() < opened:
+    opened = _last_opening(at)
+    if quoted_at < opened:
         found.append(
             f"old: the quote is from {quoted_at:%Y-%m-%d %H:%M} New York time, "
-            f"and the exchange has opened since ({opened})"
+            f"and the exchange has opened since ({opened:%Y-%m-%d %H:%M})"
         )
     if quote.bid_price is None:
         found.append("nobody was buying")
@@ -103,13 +103,13 @@ def notes(quote: Quote, at: datetime) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _last_opening_day(at: datetime) -> date:
-    """The last day on which the exchange had opened by `at`."""
+def _last_opening(at: datetime) -> datetime:
+    """The last time the exchange opened, at or before `at`."""
     now = at.astimezone(NEW_YORK)
     day = now.date() if now.time() >= OPENS else now.date() - timedelta(days=1)
     while not is_session(day):
         day -= timedelta(days=1)
-    return day
+    return datetime.combine(day, OPENS, tzinfo=NEW_YORK)
 
 
 def _read(given: Any) -> dict[str, Any]:
