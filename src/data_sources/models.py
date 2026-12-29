@@ -230,8 +230,9 @@ class PositionSnapshot(SourceRow, Base):
 
 class PaperOrder(SourceRow, Base):
     """What is known about a paper order, one row per thing learned: first "intended", written
-    before anything is sent, then what Alpaca says. `client_order_id` is ours, so sending the
-    same order again after a timeout can't buy twice.
+    before anything is sent, then what Alpaca says. `client_order_id` is ours, so after a
+    timeout the order can be looked up instead of sent again. That Alpaca refuses a repeated number
+    is not confirmed.
 
     available_at is when Fathom learned it, by our own clock, also for Alpaca's answers: mixing two
     clocks could make "intended" look newer than "filled"."""

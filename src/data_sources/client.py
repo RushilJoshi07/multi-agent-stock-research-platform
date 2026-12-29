@@ -210,6 +210,9 @@ class SourceClient:
         return self._record(path, dict(params), Outcome.NOT_COVERED, now, 0, None, reason)[0]
 
     def _ask(self, method: str, path: str, content: dict[str, str]) -> tuple[Any, int]:
+        if not path.startswith("/") or path.startswith("//"):
+            # "@evil.example" behind the address would send the headers, key included, to that host.
+            raise ValueError(f"{self.source}: a path must begin with one slash")
         self._pacer.wait()
         try:
             response = requests.request(
