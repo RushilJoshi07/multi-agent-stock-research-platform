@@ -424,6 +424,21 @@ def test_missing_gives_way_to_a_figure_for_the_same_period(db_session: Session, 
     assert newest_revenue(db_session, LiveReader, LATER) == [100]
 
 
+def test_a_doubtful_quarter_stays_missing_beside_a_good_year_so_far(
+    db_session: Session, fetch: int
+) -> None:
+    """Both end on the same day. The good one says nothing about the other."""
+    quarter = {"period_start": date(2026, 6, 1), "period_end": date(2026, 8, 31)}
+    times = {"available_at": T, "fetched_at": T, "stored_at": T, "fetch_id": fetch}
+    reason = {"figure": "revenue", "missing_reason": "two different values"}
+    db_session.add(filing("a", T, T, fetch))
+    db_session.flush()
+    db_session.add(FinancialFact(cik=CIK, accession_number="a", **reason, **quarter, **times))
+    db_session.add(revenue("a", 290, T, T, fetch, period_start=date(2025, 12, 1)))
+    db_session.flush()
+    assert set(newest_revenue(db_session, LiveReader, T)) == {None, 290}
+
+
 def test_a_ticker_leads_to_its_company(db_session: Session, fetch: int) -> None:
     times = {"available_at": T, "fetched_at": T, "stored_at": T, "fetch_id": fetch}
     began = date(2026, 10, 6)

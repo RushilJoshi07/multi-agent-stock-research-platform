@@ -10,4 +10,5 @@ note in [commits/](commits/).
 
 | Explainer | What and why, in one line | Plan step | Commits |
 | --- | --- | --- | --- |
-| [01 The shared base](step-01-shared-base.md) | The rules for "what was known when", the tables, and one careful way to ask a source. | 1, 2 | `63165d7`, `1c33cce` |
+| [01 The shared base](step-01-shared-base.md) | The rules for "what was known when", the tables, and one careful way to ask a source. | 1, 2 | `63165d7`, `1c33cce`, `a3c01a3` |
+| [04 Alpaca](step-04-alpaca.md) | Quotes, positions, and one careful way to send a practice order, which nothing uses yet. | 5 | `0635578`, `76a2737`, `9ddbda1`, `83e7dd7`, merge `826565b` |
