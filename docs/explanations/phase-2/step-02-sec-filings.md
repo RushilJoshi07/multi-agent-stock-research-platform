@@ -111,9 +111,9 @@ alone keeps every figure below 472. We looked for those report numbers in the SE
 - JPMorgan has no gross profit, operating profit, cash or debt under the accepted labels. Banks report differently.
 - **Total debt is known for only 54 of 503 companies.** 251 more give it only in parts. An agent can't compare debt across
   companies with this.
-- **A company that gets a new SEC number loses its past.** Exxon Mobil, BlackRock and Sysco are now under a new holding
-  company. Exxon has 2 reports here, BlackRock 9 and Sysco none. Their older reports are under the old number, which
-  somebody has to look up and write down, with a source, as was done for Skydance.
+- **A company that gets a new SEC number loses its past.** Exxon Mobil, BlackRock and Sysco are now listed
+  under a new company. Exxon has 2 reports here, BlackRock 9 and Sysco none. Their older reports are most likely under the
+  old number (not looked up yet). Somebody has to find it and write it down, with a source, as was done for Skydance.
 - Oracle's gross profit for 2015 to 2018 is probably only a part of the company. It is stored as the SEC gives it.
 - A company with *some* rent and no label for the total isn't caught.
 - Skydance's two reports from before its merger are all zeros, from an empty company. They carry a note.
