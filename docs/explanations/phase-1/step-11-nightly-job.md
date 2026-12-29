@@ -104,10 +104,23 @@ stock Yahoo has nothing for, a crash, and the printed schedule file.
 The important one is `test_a_failed_actions_check_is_not_ok_and_the_next_run_repairs_the_prices`. It
 failed on the first version: the prices stayed on two scales, 100 and 99.
 
+**One real run by hand**, on 2026-12-29, took 7 minutes. 512 stocks were already up to date. It recorded the
+splits and dividends of six new members. Only the five companies that were bought failed, so the job ended
+as failed. That is correct today, and it shows why those stocks need a mark.
+
+**Known problem, to settle before installing: 19:00 is too early for final numbers.** The market closes
+at 16:00. The catch-up showed that prices downloaded 2.6 hours after the close were still changed by Yahoo
+later: nearly every volume, and some opens, highs and lows ([step 10](step-10-catch-up.md), section 5).
+Closing prices weren't. The job never downloads a stored day again, so those early numbers would stay.
+Possible fixes: run later in the evening, or download the last few stored days again each night. The second is
+better, because it doesn't rely on guessing when Yahoo is finished. It changes the rule that raw prices
+are never rewritten, so it is the user's decision.
+
 **What this doesn't prove:**
 
 - That the schedule works. The file is valid, but it has never been installed, so waking from sleep
-  and running without a terminal are untested. The Phase 1 gate reports this as NOT CHECKED.
+  and running without a terminal are untested. The gate can't test it, so STATUS.md
+  lists it as NOT CHECKED.
 - That it survives a restart of the Mac. The database container has no automatic restart. After a
   reboot the job probably fails every night until someone runs `make up`. The next good run then
   fetches the missed days.
@@ -117,8 +130,9 @@ from the main folder and not from a worktree.
 
 ## 6. Interview defense
 
-**What if a run is missed?** Nothing special. The next run works out what is missing from the stored
-data, so there is no failed state to repair by hand.
+**What if a run is missed?** Nothing special. Each stock continues from its newest stored day. There
+is one exception: if Yahoo leaves out Tuesday but has Friday, Friday becomes the newest day and Tuesday is
+never asked for again. That night fails and names the day. After that, only `refetch` can fill it.
 
 **Why not skip the work when everything is up to date?** I did at first. It hid a failed split check
 behind a complete set of prices. "All rows are present" and "all rows are right" are different.

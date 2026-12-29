@@ -1,7 +1,7 @@
 # Fathom status
 
-Last updated: 2026-12-28 · by: Claude Code, unattended overnight run on branch `phase-1-overnight`
-(live progress: `docs/overnight/2026-12-28-report.md`)
+Last updated: 2026-12-29 · by: Claude Code, unattended overnight run on branch `phase-1-overnight`
+(report: `docs/overnight/2026-12-28-report.md`)
 
 **Current phase:** 1 — Import the foundations. (Phase 0 gate passed 2026-10-24.)
 
@@ -48,6 +48,16 @@ Last updated: 2026-12-28 · by: Claude Code, unattended overnight run on branch 
 - Phase 1, plan step P2: one commit-log file per commit. Commit `23be043`, on `main`.
 - Phase 1, plan step 1: the twelve packages, cutoff 2026-12-14T23:59:59Z. Commit `0ba3120`, on
   `phase-1-overnight`.
+- Phase 1, plan steps 2, 3 and 4: six tables and migrations 0001 and 0002; the old price history
+  restored and proved identical (1,987,174 rows, 506 tickers); timestamps now carry their time zone.
+  Commits `2bce441`, `04f274f`, `be767de`, on `phase-1-overnight`.
+- Phase 1, plan steps 5b, 6b and 7b: the backtester, the significance test and the zero-trade fix.
+  Merge `dfa8beb`. Six indicators could see later prices: VHM, ZIGZAGD, ZIGZAGS, ZIGZAGV and
+  CDL_INSIDE are blocked, and HT_TRENDLINE has lost the setting that exposed it.
+- Phase 1, plan steps 5a, 6a and 7a: the price pipeline, the S&P 500 snapshot and the market
+  calendar. Merge `34ab81d`.
+- Phase 1, plan step 9: the nightly price job, **not installed**. Commit `2ae374d`.
+- Phase 1, plan step 11: the gate, `make gate PHASE=1`. Commit `ab37b20`.
 - Phase 1, plan step 10: the number checker (`src/fact_check/`, 54 tests), merged from
   `worktree-number-checker` into `phase-1-overnight` as `b744863`. Nothing calls it yet. **Phase 3
   must add three things with its first caller:**
@@ -57,26 +67,23 @@ Last updated: 2026-12-28 · by: Claude Code, unattended overnight run on branch 
      alone, the scan trusts invented claims.
   3. Reports use digits, not number words. "Fifty-two percent" is invisible to the scan.
 
+- Phase 1, plan step 8: the catch-up. `fathom` holds 2,052,687 bars for 517 tickers, 2010-01-04 to
+  2026-12-28, and a member list from 2026-12-29. Five companies were bought, and Yahoo no
+  longer has their daily prices after 2026-09-08: AES, KVUE, PSKY, TECH, WBD. Explainer: `step-10-catch-up.md`.
+
 ## In progress
-- The overnight run on `phase-1-overnight`. Nothing from it is on `main`; merging is the user's call.
+- Phase 1 is **not recorded as passed**. `make gate PHASE=1` passed 11 of 11 on 2026-12-29, but "the
+  nightly job ran by itself" is NOT CHECKED, because the job isn't installed.
+- Nothing from `phase-1-overnight` is on `main`; merging is the user's call.
+- `plans/phase-2-data-sources-proposal.md` is a proposal, not approved.
 
 ## Next
-Phase 1: Import the foundations. The approved plan is `plans/phase-1-import-foundations.md`; the
-first unfinished item is always named at the top of the overnight report.
-
-Phase 1 tasks (plan):
-- Import, one commit per piece with its tests and the old commit hash in the message: the price
-  pipeline (fetch, raw and adjusted prices, splits and dividends, upsert, ingestion logs), the
-  S&P 500 universe and snapshot table, the no-lookahead backtester, the significance test, and
-  the number checker (extract the Sacred Gate 2 logic from `verdict.py`, don't copy the file).
-  Each piece's tests pass in Fathom before anything builds on it.
-- Restore the 506-ticker price history (2010-01-04 to 2026-09-08) from the old `strategy_research`
-  database with `pg_dump -t` on the price and universe tables only (decision 0002), read-only on
-  the old side; then run the normal ingest to catch up the days since 2026-09-08.
-- Fix the zero-trade crash: a backtest with no trades returns a clean "no trades" result.
-- Add the nightly price job.
-- Parallel, per the plan's table: price pipeline import alongside backtester + significance test
-  import. One at a time: the database restore and migrations.
+1. The user reads the overnight report, checks three closes by hand, and merges `phase-1-overnight`
+   into `main` with `git merge --no-ff` (CI then runs for the first time on this work).
+2. Settle the nightly job's open points (Known issues), then the user runs `make nightly-install`.
+3. After one night, check that the job ran by itself. Only then record the Phase 1 gate and write the
+   phase summary.
+4. Decide on the Phase 2 proposal.
 
 Phase 1 "Done when": all imported tests pass; a query shows every S&P 500 ticker's latest price
 is from the last trading day; a backtest with zero trades returns a clean result.
@@ -87,9 +94,6 @@ is from the last trading day; a backtest with zero trades returns a clean result
 | 0 | PASS | 2026-10-24 | Cold start: read-only queries showed 0 tables (0 non-system relations) in `fathom` and `fathom_test` and 0 Redis keys; then `docker compose down -v` (approved once) removed all containers and both volumes. `make gate PHASE=0` from that empty state, on `4c3aa31`: 6 passed in 13.60s, "GATE CHECK: 6 gate tests ran, 0 deselected, 0 skipped", make exit 0; `/health` ok (postgres 16.14, redis ok), and `degraded` with Redis stopped. Postgres log: "running /docker-entrypoint-initdb.d/01-create-test-db.sql" / "CREATE DATABASE"; new volume created 2026-10-24T20:22:29Z; `make test` 7 passed against the recreated `fathom_test`. An earlier gate run the same day on the already-running stack also passed 6 of 6. CI on `4c3aa31` green: backend, web and dependency-age all success, confirmed by the user and by the GitHub API. Run: https://github.com/RushilJoshi07/multi-agent-stock-research-platform/actions/runs/40123000260 |
 
 ## Known issues
-- `verdict.py` in the old repo imports old charter/hypothesis/verdict models and
-  `llm_client`. Phase 1 must extract the number checker, not copy the file.
-- The old `data_pipeline/db/init_db.py` imports `agentic_core.db.models`. Remove on import.
 - arq's maintenance status is unverified. Check before Phase 4 starts and report.
 - The web container bind-mounts the single file `web/index.html`. Editors that save by writing a
   new file and renaming it replace the file on the Mac, but the container keeps seeing the old
@@ -102,13 +106,9 @@ is from the last trading day; a backtest with zero trades returns a clean result
   npm 11 didn't run because it isn't approved (`npm install-scripts approve`). Lint, typecheck,
   tests, build and the dev server all worked without it. Not approved; decide if file watching
   misbehaves.
-- Live-test gap: `Bash(uv run pytest *)` in the allow list also matches `uv run pytest -m live`.
-  Fix in Phase 2, with the first live test: (1) live tests skip in code unless
-  `FATHOM_ALLOW_LIVE=1` is set, so the allow rule alone can never run them; (2) unverified whether
-  a command prefixed with that variable falls outside `Bash(uv run pytest *)` and prompts. Test it
-  when the first live test exists. Also: a test marked `enable_socket` bypasses pytest-socket
-  entirely (read in pytest-socket 0.8.1's source), so the fix must make `enable_socket` fail
-  unless the test is also marked `live`, and `live` stays behind `FATHOM_ALLOW_LIVE=1`.
+- Live tests (`6a3babb`): they are skipped unless `FATHOM_ALLOW_LIVE=1` is set, and a test marked
+  `enable_socket` fails unless it is also marked `live`. Still untested: whether a command prefixed
+  with that variable falls outside the allow rule `Bash(uv run pytest *)` and asks first.
 - The project skills (`explanation-writer`, `phase-gate`, `session-handoff`) were not available
   as skills in the session that created them ("Unknown skill"); they were followed from their
   files instead. Resolved 2026-10-24: in the next session all three appeared in the skill list,
@@ -118,6 +118,26 @@ is from the last trading day; a backtest with zero trades returns a clean result
   download (AAPL 2014-06-06 is stored as 23.06; it traded near 645). Rows stored before a later
   split keep their old scale, so `raw_*` can change scale at that split. Use `adj_*` for returns.
   Before showing a historical "raw" price to a user, decide how to undo the splits.
+- The significance test uses 300 resamples by default, so its smallest possible p-value is 1/301.
+  With the correction for many tests, nothing can pass from the 16th test on. A caller that runs `n`
+  tests needs at least `n / 0.05` resamples, and nothing enforces that yet.
+- The backtester charges a commission only: no spread and no slippage. `load_price_data` has no
+  required end date, so a caller that must not see the future has to pass one.
+- Nightly job, to decide before installing it: (0) 19:00 is too early. Of the bars for 2026-09-08,
+  downloaded 2.6 hours after the close, Yahoo later changed the volume in 457 of 460 and the open, high
+  or low in dozens (closes unchanged). `ingest` never asks for a stored day again, so the early values
+  stay. Recommended: download the last few stored days again each night; (1) a stock that has stopped trading makes every night
+  end in failure, because nothing marks it as gone; (2) the Postgres container has no restart policy,
+  so after a reboot the job probably fails until someone runs `make up`; (3) nothing refreshes the
+  S&P 500 list on a schedule, and the Phase 1 gate refuses a list older than 7 days.
+- Yahoo answers for a stock that has stopped trading with its last quote, shaped like a daily bar, and
+  the pipeline stores it. Four such bars: PSKY 2026-10-22 (wrong: open below low), AES 2026-12-04
+  (unclear), KVUE 2026-10-30 and TECH 2026-12-01 (their real last days). None is in the index now. Recommended: refuse a bar from
+  outside the requested days, or whose open or close is outside its high and low.
+- PSKY became SKYD on 2026-10-06. Both histories are stored, so a study across all stocks counts the
+  company twice before that date.
+- `check-actions` failures are printed, not stored in the database. Until one is repaired, that stock's
+  adjusted prices can be on two scales.
 - Phase 6: the old-database guard (`src/core/db_guard.py`) allows port 5432 only for the Compose
   host `postgres`. A managed production database (e.g. Amazon RDS) normally listens on 5432 under
   its own host name, so the guard will refuse it. Phase 6 must allow that one host explicitly, by
@@ -129,9 +149,8 @@ is from the last trading day; a backtest with zero trades returns a clean result
   `httpx`. Tests pass; not acted on (it would add a dependency). Decide before it becomes an error.
 
 ## Servers currently up
-The full Compose stack, recreated from empty volumes by the Phase 0 cold-start gate run on
-2026-10-24 (checked with `docker compose ps` at handoff, all four running and healthy), left
-running. Both databases are empty (no tables) since the cold start:
+The full Compose stack, all four running and healthy (`make ps`, 2026-12-29). `api` and `web` were
+rebuilt on 2026-12-28 with the Phase 1 packages:
 - postgres (`postgres:16.14-bookworm`) on 127.0.0.1:5433
 - redis (`redis:7.4.11-alpine`) on 127.0.0.1:6380
 - api (`fathom-api`: uvicorn with reload, Python 3.13.16) on 127.0.0.1:8001
