@@ -10,4 +10,4 @@ note in [commits/](commits/).
 
 | Explainer | What and why, in one line | Plan step | Commits |
 | --- | --- | --- | --- |
-| [01 The shared base](step-01-shared-base.md) | The rules for "what was known when", the tables, and one careful way to ask a source. | 1, 2 | COMMITS |
+| [01 The shared base](step-01-shared-base.md) | The rules for "what was known when", the tables, and one careful way to ask a source. | 1, 2 | `63165d7` |
