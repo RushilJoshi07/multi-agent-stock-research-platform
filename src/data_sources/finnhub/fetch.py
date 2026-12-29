@@ -14,22 +14,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
-from data_sources.as_of import LiveReader
-from data_sources.finnhub.client import COMPANY_NEWS, FinnhubClient, question
+from data_sources.as_of import LiveReader, latest_fetch
+from data_sources.finnhub.client import COMPANY_NEWS, FinnhubClient, question, to_finnhub
 from data_sources.finnhub.ranges import Asked, Questions
 from data_sources.finnhub.read import NEVER_ANY, has_any_news
-from data_sources.formats import Outcome
+from data_sources.formats import Outcome, Source
 from data_sources.models import NewsArticle, NewsArticleTicker
 
 ONE_YEAR = timedelta(days=365)
 # Long enough to repeat a run that broke off, short enough not to miss news.
 CACHE_FOR = timedelta(minutes=10)
+EarlierAnswer = tuple[date, date, datetime]  # first and last day it was about, and its time
 TEXT = ("headline", "summary", "source", "url")
-
-
-class StoreFailed(Exception):
-    """The database refused the news. Says which kind of error, and nothing else: the database's own
-    message quotes the articles."""
 
 
 @dataclass(frozen=True)
@@ -43,6 +39,9 @@ class Stored:
 class TickerNews:
     # UNAVAILABLE also if only a part had no answer. What did arrive is stored.
     outcome: Outcome
+    # False if anything may be missing: no answer, days that aren't covered, an answer that may have
+    # been cut off, or news that couldn't be stored. The notes say which.
+    complete: bool
     stored: Stored
     notes: tuple[str, ...]
 
@@ -55,12 +54,13 @@ def fetch_news(
     last: date,
     cache_for: timedelta = CACHE_FOR,
 ) -> dict[str, TickerNews]:
-    """News from `first` to `last`, both included, for each ticker."""
+    """News from `first` to `last`, both included, for each ticker. One call is one run."""
+    run_started = datetime.now(tz=UTC)
     if not first <= last <= datetime.now(tz=UTC).date():
         raise ValueError(f"not a range of days up to today: {first} to {last}")
     questions = Questions(client, cache_for)
     return {
-        ticker: _fetch_one(ticker, session_factory, client, questions, first, last)
+        ticker: _fetch_one(ticker, session_factory, client, questions, first, last, run_started)
         for ticker in dict.fromkeys(tickers)
     }
 
@@ -72,6 +72,7 @@ def _fetch_one(
     questions: Questions,
     first: date,
     last: date,
+    run_started: datetime,
 ) -> TickerNews:
     notes = []
     oldest = datetime.now(tz=UTC).date() - ONE_YEAR
@@ -82,11 +83,17 @@ def _fetch_one(
         client.record_not_covered(COMPANY_NEWS, question(ticker, first, until), reason)
         notes.append(f"not covered: {first} to {until}. {reason}")
         if until == last:
-            return TickerNews(Outcome.NOT_COVERED, Stored(), tuple(notes))
+            return TickerNews(Outcome.NOT_COVERED, False, Stored(), tuple(notes))
         first = oldest
 
     asked = questions.ask(ticker, first, last)
-    stored = store_news(ticker, asked, session_factory)
+    complete = not (notes or asked.unanswered or asked.maybe_cut)
+    try:
+        stored = store_news(ticker, asked, session_factory, run_started)
+    except SQLAlchemyError as exc:
+        # Only the kind of error: the database's own message quotes the articles.
+        stored, complete = Stored(), False
+        notes.append(f"could not be stored: {type(exc).__name__}")
     if asked.unanswered:
         outcome = Outcome.UNAVAILABLE
     elif any(reading.rows or reading.unusable for reading in asked.readings):
@@ -96,10 +103,12 @@ def _fetch_one(
         with session_factory() as session:
             known = has_any_news(LiveReader(session, datetime.now(tz=UTC)), ticker)
         notes.append(f"no news from {first} to {last}" if known else NEVER_ANY)
-    return TickerNews(outcome, stored, (*notes, *_problems(asked, stored)))
+    return TickerNews(outcome, complete, stored, (*notes, *_problems(asked, stored)))
 
 
-def store_news(ticker: str, asked: Asked, session_factory: sessionmaker[Session]) -> Stored:
+def store_news(
+    ticker: str, asked: Asked, session_factory: sessionmaker[Session], run_started: datetime
+) -> Stored:
     """In one transaction. Storing the same answers again changes nothing."""
     versions = [row for reading in asked.readings for row in reading.rows]
     if not versions:
@@ -109,32 +118,35 @@ def store_news(ticker: str, asked: Asked, session_factory: sessionmaker[Session]
         first_versions.setdefault(row["article_id"], row)
     # Always in the same order, so two runs at once can't block each other.
     rows = [first_versions[article_id] for article_id in sorted(first_versions)]
-    try:
-        with session_factory.begin() as session:
-            return _store(session, ticker, rows, versions)
-    except SQLAlchemyError as exc:
-        raise StoreFailed(
-            f"the news about {ticker} could not be stored: {type(exc).__name__}"
-        ) from None
+    with session_factory.begin() as session:
+        earlier = _earlier_answers(session, ticker, asked, run_started)
+        return _store(session, ticker, rows, versions, earlier)
 
 
 def _store(
-    session: Session, ticker: str, rows: list[dict[str, Any]], versions: list[dict[str, Any]]
+    session: Session,
+    ticker: str,
+    rows: list[dict[str, Any]],
+    versions: list[dict[str, Any]],
+    earlier: list[EarlierAnswer],
 ) -> Stored:
-    new = set(
-        session.scalars(
-            insert(NewsArticle).on_conflict_do_nothing().returning(NewsArticle.article_id), rows
+    new = session.scalars(
+        insert(NewsArticle).on_conflict_do_nothing().returning(NewsArticle.article_id), rows
+    ).all()
+    # The whole table on purpose: this asks what is stored, not what was known at some moment.
+    kept = {
+        article.article_id: article
+        for article in session.scalars(
+            select(NewsArticle).where(
+                NewsArticle.article_id.in_([row["article_id"] for row in rows])
+            )
         )
-    )
-    # When could the world know that this article is about this stock? If the article is new to us,
-    # Finnhub gave both together, and we take the article's publish time. If we already had it, it
-    # was stored for another stock and the link turned up later. We can't tell whether Finnhub added
-    # it yesterday or a year ago, so it counts from the moment we saw it.
+    }
     links = [
         {
             "article_id": row["article_id"],
             "ticker": ticker,
-            "available_at": row["available_at"] if row["article_id"] in new else row["fetched_at"],
+            "available_at": _link_time(row, kept[row["article_id"]].available_at, earlier),
             "fetched_at": row["fetched_at"],
             "fetch_id": row["fetch_id"],
         }
@@ -144,22 +156,53 @@ def _store(
         insert(NewsArticleTicker).on_conflict_do_nothing().returning(NewsArticleTicker.article_id),
         links,
     ).all()
-
-    # The whole table on purpose: this compares with what is stored, not with what was known.
-    kept = {
-        article_id: tuple(text)
-        for article_id, *text in session.execute(
-            select(NewsArticle.article_id, *(getattr(NewsArticle, name) for name in TEXT)).where(
-                NewsArticle.article_id.in_([row["article_id"] for row in rows])
-            )
-        )
-    }
     changed = {
         row["article_id"]
         for row in versions
-        if tuple(row[name] for name in TEXT) != kept[row["article_id"]]
+        if any(row[name] != getattr(kept[row["article_id"]], name) for name in TEXT)
     }
     return Stored(len(new), len(new_links), len(changed))
+
+
+# When was it known that an article is about this stock? Finnhub doesn't say when it made the link.
+# Normally that is the publish time. But if we asked about that day after the article came out, and
+# Finnhub didn't have it, then nobody could see it there yet: it counts from when we found it.
+
+
+def _earlier_answers(
+    session: Session, ticker: str, asked: Asked, run_started: datetime
+) -> list[EarlierAnswer]:
+    """What Finnhub answered about this ticker before this run. Not this run's own answers, which
+    can also be older than the run if they came from the cache."""
+    own = {reading.fetch_id for reading in asked.readings}
+    answers = latest_fetch(
+        run_started,
+        Source.FINNHUB,
+        COMPANY_NEWS,
+        Outcome.OK,
+        Outcome.EMPTY,
+        symbol=to_finnhub(ticker),
+    ).limit(None)
+    # One day wider on each side: Finnhub doesn't say in which time zone its days are.
+    return [
+        (
+            date.fromisoformat(answer.params["from"]) - timedelta(days=1),
+            date.fromisoformat(answer.params["to"]) + timedelta(days=1),
+            answer.fetched_at,
+        )
+        for answer in session.scalars(answers)
+        if answer.id not in own
+    ]
+
+
+def _link_time(
+    row: dict[str, Any], article_available_at: datetime, earlier: list[EarlierAnswer]
+) -> datetime:
+    published_at = row["available_at"]  # or the fetch time, if the publish time isn't believable
+    day = published_at.date()
+    if any(first <= day <= last and at >= published_at for first, last, at in earlier):
+        return row["fetched_at"]
+    return max(article_available_at, published_at)
 
 
 def _problems(asked: Asked, stored: Stored) -> list[str]:

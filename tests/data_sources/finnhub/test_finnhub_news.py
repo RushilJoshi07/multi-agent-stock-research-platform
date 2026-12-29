@@ -1,7 +1,8 @@
 """Company news from the question to the stored row and back."""
 
 import logging
-import traceback
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -9,17 +10,23 @@ from finnhub_fake import article, day, noon
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from core.config import Settings
 from data_sources.as_of import BACKTEST_LABEL, BacktestReader, LiveReader
+from data_sources.client import Answer
+from data_sources.finnhub import __main__ as command
 from data_sources.finnhub import fetch as fetch_module
 from data_sources.finnhub.__main__ import main
+from data_sources.finnhub.articles import read_answer
 from data_sources.finnhub.client import FinnhubClient
-from data_sources.finnhub.fetch import StoreFailed, TickerNews, fetch_news
+from data_sources.finnhub.fetch import Stored, TickerNews, fetch_news, store_news
+from data_sources.finnhub.ranges import Asked
 from data_sources.finnhub.read import NEVER_ANY, news
 from data_sources.formats import Outcome
 from data_sources.models import NewsArticle, NewsArticleTicker, SourceFetch
 
 Sessions = sessionmaker[Session]
 SECOND = timedelta(seconds=1)
+HOUR = timedelta(hours=1)
 LONG_AGO = noon(400)
 
 
@@ -93,26 +100,185 @@ def test_the_time_of_a_cached_answer_is_when_it_was_fetched(
 def test_one_article_about_two_stocks_is_one_row_and_two_links(
     finnhub, news_client, session_factory
 ) -> None:
-    """The second link counts from when it was found: nobody knows when Finnhub added it."""
+    """In one first run, a backtest sees it for both stocks from its publish time."""
     finnhub.articles = {"ORCL": [article(1, noon(2))], "JPM": [article(1, noon(2))]}
     results = fetch_news(
         ["ORCL", "JPM"], session_factory, news_client, day(8), day(1), timedelta(0)
     )
     assert [result.stored.articles for result in results.values()] == [1, 0]
     assert len(table(session_factory, NewsArticle)) == 1
-    links = {link.ticker: link for link in table(session_factory, NewsArticleTicker)}
-    assert links["ORCL"].available_at == noon(2)
-    assert links["JPM"].available_at == links["JPM"].fetched_at > noon(1)
+    for ticker in ("ORCL", "JPM"):
+        for at, count in ((noon(2) - SECOND, 0), (noon(2), 1)):
+            seen = known(session_factory, at, ticker, reader=BacktestReader)
+            assert len(seen.articles) == count
 
-    def seen(ticker: str, at: datetime) -> int:
-        return len(known(session_factory, at, ticker, reader=BacktestReader).articles)
 
-    found_at = links["JPM"].fetched_at
-    assert [seen("ORCL", noon(2)), seen("JPM", found_at - SECOND), seen("JPM", found_at)] == [
-        1,
-        0,
-        1,
-    ]
+# When a link counts from. `days_ago` and `hour` say when an earlier run asked.
+
+
+def earlier(session_factory, outcome, first, last, fetched_at, symbol="ORCL") -> None:
+    with session_factory.begin() as session:
+        session.add(
+            SourceFetch(
+                source="finnhub",
+                endpoint="/company-news",
+                params={"symbol": symbol, "from": str(day(first)), "to": str(day(last))},
+                outcome=outcome,
+                attempts=1,
+                requested_at=fetched_at,
+                fetched_at=fetched_at,
+            )
+        )
+
+
+def link_time(finnhub, news_client, session_factory, ticker="ORCL") -> str:
+    """The article is from noon 14 days ago, and today's run finds it."""
+    finnhub.articles[ticker.replace("-", ".")] = [article(1, noon(14))]
+    fetch(session_factory, news_client, ticker, first=20)
+    [link] = table(session_factory, NewsArticleTicker)
+    assert table(session_factory, NewsArticle)[0].available_at == noon(14)
+    return {noon(14): "published", link.fetched_at: "found"}[link.available_at]
+
+
+@pytest.mark.parametrize("outcome", ["ok", "empty"])
+def test_an_article_that_an_earlier_answer_did_not_have_counts_from_when_it_was_found(
+    finnhub, news_client, session_factory, outcome
+) -> None:
+    """Asked nine days ago about its day, Finnhub didn't have it. So it wasn't there to see."""
+    earlier(session_factory, outcome, 16, 9, noon(9))
+    assert link_time(finnhub, news_client, session_factory) == "found"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "first", "last", "fetched_at", "expected"),
+    [
+        pytest.param("empty", 16, 14, noon(14) - 2 * HOUR, "published", id="asked-before-it"),
+        pytest.param("empty", 16, 14, noon(14), "found", id="asked-at-that-very-moment"),
+        pytest.param("unavailable", 16, 9, noon(9), "published", id="no-answer"),
+        pytest.param("not_covered", 16, 9, noon(9), "published", id="not-covered"),
+        pytest.param("empty", 20, 15, noon(9), "found", id="one-day-before-its-day"),
+        pytest.param("empty", 13, 9, noon(9), "found", id="one-day-after-its-day"),
+        pytest.param("empty", 20, 16, noon(9), "published", id="two-days-before"),
+        pytest.param("empty", 12, 9, noon(9), "published", id="two-days-after"),
+    ],
+)
+def test_which_earlier_questions_count(
+    finnhub, news_client, session_factory, outcome, first, last, fetched_at, expected
+) -> None:
+    earlier(session_factory, outcome, first, last, fetched_at)
+    assert link_time(finnhub, news_client, session_factory) == expected
+
+
+def test_every_earlier_answer_counts_and_not_only_the_newest(
+    finnhub, news_client, session_factory
+) -> None:
+    earlier(session_factory, "empty", 16, 9, noon(9))
+    earlier(session_factory, "empty", 5, 3, noon(3))
+    assert link_time(finnhub, news_client, session_factory) == "found"
+
+
+def test_an_answer_to_another_run_that_came_after_this_one_began_does_not_count(
+    session_factory,
+) -> None:
+    earlier(session_factory, "ok", 5, 1, noon(1))
+    earlier(session_factory, "empty", 5, 1, noon(1) + SECOND)
+    reading = read_answer(Answer([article(1, noon(3))], noon(1), 1), day(5))
+    store_news("ORCL", Asked(readings=[reading]), session_factory, run_started=noon(1))
+    assert table(session_factory, NewsArticleTicker)[0].available_at == noon(3)
+
+
+def test_only_questions_about_this_ticker_count(finnhub, news_client, session_factory) -> None:
+    earlier(session_factory, "empty", 16, 9, noon(9), symbol="JPM")
+    assert link_time(finnhub, news_client, session_factory) == "published"
+
+
+def test_the_earlier_question_is_looked_up_as_finnhub_writes_the_ticker(
+    finnhub, news_client, session_factory
+) -> None:
+    earlier(session_factory, "empty", 16, 9, noon(9), symbol="BRK.B")
+    assert link_time(finnhub, news_client, session_factory, "BRK-B") == "found"
+
+
+def test_an_article_found_by_asking_for_fewer_days_counts_from_its_publish_time(
+    finnhub, news_client, session_factory
+) -> None:
+    """The first question of this run didn't bring it, but only because it was cut off."""
+    finnhub.articles["ORCL"] = [article(n, noon(n % 8 + 1)) for n in range(1, 101)]
+    finnhub.limit = 70
+    fetch(session_factory, news_client)
+    links = table(session_factory, NewsArticleTicker)
+    assert len(links) == 100
+    assert all(link.available_at < link.fetched_at for link in links)
+
+
+def test_the_answer_that_brought_an_article_is_not_an_earlier_one(
+    finnhub, news_client, session_factory, monkeypatch
+) -> None:
+    """The run broke off before storing. The next one reads the same answers from the cache. The one
+    about the older half has no articles, and counts one day wider: up to the day of the articles.
+    """
+    finnhub.articles["ORCL"] = [article(n, noon(4)) for n in range(1, 61)]
+    hour = timedelta(hours=1)
+    with monkeypatch.context() as broken:
+        broken.setattr(fetch_module, "store_news", lambda *_: 1 / 0)
+        with pytest.raises(ZeroDivisionError):
+            fetch(session_factory, news_client, cache_for=hour)
+    fetch(session_factory, news_client, cache_for=hour)
+    assert len(table(session_factory, SourceFetch)) == len(finnhub.asked)
+    times = {link.available_at for link in table(session_factory, NewsArticleTicker)}
+    assert times == {noon(4)}
+
+
+def test_a_link_is_never_visible_before_its_article(finnhub, news_client, session_factory) -> None:
+    """Stored first without a believable time, then given with one."""
+    finnhub.articles["JPM"] = [article(1, noon(2))]
+    finnhub.articles["ORCL"] = [article(1, noon(2))]
+    fetch(session_factory, news_client, "JPM")
+    with session_factory.begin() as session:
+        session.execute(text("UPDATE news_articles SET available_at = :t"), {"t": noon(1)})
+    fetch(session_factory, news_client, "ORCL")
+    links = {link.ticker: link.available_at for link in table(session_factory, NewsArticleTicker)}
+    assert links["ORCL"] == noon(1)
+
+
+def test_a_link_without_a_believable_publish_time_counts_from_the_fetch(
+    web, news_client, session_factory
+) -> None:
+    web.reply([article(1, noon(2), datetime=0)])
+    fetch(session_factory, news_client)
+    [link] = table(session_factory, NewsArticleTicker)
+    assert link.available_at == link.fetched_at
+
+
+def test_two_runs_can_store_the_same_articles_at_once(session_factory) -> None:
+    """In opposite order, so that each could hold what the other waits for."""
+    with session_factory.begin() as session:
+        asked_at = noon(1)
+        question = SourceFetch(
+            source="finnhub",
+            endpoint="/company-news",
+            params={"symbol": "ORCL", "from": str(day(3)), "to": str(day(1))},
+            outcome="ok",
+            attempts=1,
+            requested_at=asked_at,
+            fetched_at=asked_at,
+        )
+        session.add(question)
+        session.flush()
+        fetch_id = question.id
+    given = [article(n, noon(2)) for n in range(1, 2001)]
+    start = threading.Barrier(2)
+
+    def run(data: list) -> Stored:
+        asked = Asked(readings=[read_answer(Answer(data, asked_at, fetch_id), day(3))])
+        start.wait()
+        return store_news("ORCL", asked, session_factory, run_started=asked_at)
+
+    with ThreadPoolExecutor(2) as pool:
+        both_runs = list(pool.map(run, (given, given[::-1])))
+    assert sum(stored.articles for stored in both_runs) == 2000
+    assert sum(stored.links for stored in both_runs) == 2000
+    assert {stored.changed for stored in both_runs} == {0}
 
 
 def test_the_first_text_stays_and_another_one_is_counted(
@@ -142,17 +308,17 @@ def test_problems_with_articles_are_reported(finnhub, news_client, session_facto
 
 
 def test_no_news_and_never_any_news(finnhub, news_client, session_factory) -> None:
-    never = fetch(session_factory, news_client)
-    assert (never.outcome, never.notes) == ("empty", (NEVER_ANY,))
-    assert known(session_factory, now()).note.startswith(NEVER_ANY)
+    never = fetch(session_factory, news_client, last=0)
+    assert (never.outcome, never.notes, never.complete) == ("empty", (NEVER_ANY,), True)
+    assert known(session_factory, now(), since=noon(3)).note.startswith(NEVER_ANY)
 
     finnhub.articles["ORCL"] = [article(1, noon(6))]
     fetch(session_factory, news_client)
-    quiet = fetch(session_factory, news_client, first=3)
-    assert (quiet.outcome, quiet.notes) == ("empty", (f"no news from {day(3)} to {day(1)}",))
+    quiet = fetch(session_factory, news_client, first=3, last=0)
+    assert (quiet.outcome, quiet.notes) == ("empty", (f"no news from {day(3)} to {day(0)}",))
     seen = known(session_factory, now(), since=noon(3))
-    assert (seen.articles, seen.last_outcome) == ((), "empty")
-    assert seen.note.startswith(f"no news: {day(3)} to {day(1)}")
+    assert (seen.articles, seen.outcome) == ((), "empty")
+    assert seen.note.startswith(f"no news: {day(3)} to {day(0)}")
 
 
 def test_no_answer_is_unavailable(finnhub, news_client, session_factory) -> None:
@@ -164,9 +330,8 @@ def test_no_answer_is_unavailable(finnhub, news_client, session_factory) -> None
     assert results["ORCL"].outcome == "unavailable"
     assert results["ORCL"].notes == (f"no complete answer about {day(8)} to {day(1)}: HTTP 401",)
     assert results["JPM"].outcome == "ok"  # one stock without an answer doesn't stop the others
-    seen = known(session_factory, now())
-    assert (seen.articles, seen.last_outcome) == ((), "unavailable")
-    assert seen.note.startswith("unavailable")
+    seen = known(session_factory, now(), since=noon(3))
+    assert (seen.articles, seen.outcome) == ((), "unavailable")
 
 
 def test_half_an_answer_is_stored_and_still_called_unavailable(
@@ -176,8 +341,10 @@ def test_half_an_answer_is_stored_and_still_called_unavailable(
     finnhub.fails = lambda params: params["from"] != day(8).isoformat()
     result = fetch(session_factory, news_client)
     assert (result.outcome, result.stored.articles) == ("unavailable", 80)
-    seen = known(session_factory, now())
-    assert (len(seen.articles), seen.last_outcome) == (80, "unavailable")
+    seen = known(session_factory, now(), since=noon(8))
+    assert (len(seen.articles), seen.outcome) == (80, "unavailable")
+    # The older half was never asked for, but it may lack articles as well.
+    assert f"may be missing: {day(8)} to {day(1)}" in seen.note
 
 
 @pytest.mark.parametrize("data", [{}, {"error": "x"}, None, "text"])
@@ -202,7 +369,6 @@ def test_more_than_a_year_ago_is_not_covered_and_not_asked(
         "from": day(500).isoformat(),
         "to": day(366).isoformat(),
     }
-    assert known(session_factory, now()).last_outcome == "not_covered"
 
 
 def test_a_range_across_the_limit_is_split(finnhub, news_client, session_factory) -> None:
@@ -211,15 +377,7 @@ def test_a_range_across_the_limit_is_split(finnhub, news_client, session_factory
     assert result.outcome == "ok"
     assert result.notes == (f"not covered: {day(500)} to {day(366)}. Finnhub has one year of news",)
     assert finnhub.asked == [("ORCL", day(365).isoformat(), day(200).isoformat())]
-    assert known(session_factory, now()).last_outcome == "ok"
-
-
-def test_a_question_about_old_days_does_not_hide_the_answer_about_new_ones(
-    finnhub, news_client, session_factory
-) -> None:
-    fetch(session_factory, news_client)
-    fetch(session_factory, news_client, first=500, last=400)
-    assert known(session_factory, now()).last_outcome == "empty"
+    assert not result.complete
 
 
 @pytest.mark.parametrize(("first", "last"), [(1, 3), (3, -1)])
@@ -232,9 +390,9 @@ def test_days_in_the_wrong_order_or_in_the_future_are_refused(
 
 def test_a_ticker_with_a_dash_is_asked_with_a_dot(finnhub, news_client, session_factory) -> None:
     finnhub.articles["BRK.B"] = [article(1, noon(2))]
-    fetch(session_factory, news_client, "BRK-B")
-    seen = known(session_factory, now(), "BRK-B")
-    assert (len(seen.articles), seen.last_outcome) == (1, "ok")
+    fetch(session_factory, news_client, "BRK-B", last=0)
+    seen = known(session_factory, now(), "BRK-B", since=noon(3))
+    assert (len(seen.articles), seen.outcome) == (1, "ok")
 
 
 # Sacred Gate 1: what was known at a moment
@@ -247,8 +405,8 @@ def test_a_live_reader_sees_an_article_only_once_it_is_stored(
     before = now()
     fetch(session_factory, news_client)
     early = known(session_factory, before)
-    assert (early.articles, early.last_outcome, early.label) == ((), None, None)
-    assert early.note == "Finnhub had not been asked about this ticker by then"
+    assert (early.articles, early.outcome, early.label) == ((), None, None)
+    assert early.note.startswith("never asked")
     assert [a.article_id for a in known(session_factory, now()).articles] == [1, 2]
     assert [a.article_id for a in known(session_factory, now(), since=noon(2)).articles] == [1]
     assert known(session_factory, now(), "JPM").articles == ()
@@ -274,17 +432,6 @@ def test_a_backtest_sees_an_article_from_its_publish_time_and_says_so(
     early = known(session_factory, noon(2) - SECOND, reader=BacktestReader)
     seen = known(session_factory, noon(2), reader=BacktestReader)
     assert (len(early.articles), len(seen.articles), seen.label) == (0, 1, BACKTEST_LABEL)
-
-
-def test_news_that_is_not_stored_yet_is_not_called_no_news(
-    finnhub, news_client, session_factory
-) -> None:
-    finnhub.articles["ORCL"] = [article(1, noon(2))]
-    fetch(session_factory, news_client)
-    [asked] = table(session_factory, SourceFetch)
-    seen = known(session_factory, asked.fetched_at)
-    assert (seen.articles, seen.last_outcome) == ((), "ok")
-    assert seen.note.startswith("Finnhub had news, but none stored by then for this period")
 
 
 # Text is data
@@ -316,15 +463,35 @@ def test_news_text_is_never_logged_or_in_an_error(
     assert "QUOTED" not in repr(result)
 
     monkeypatch.setattr(fetch_module, "_store", refused_by_the_database)
-    with pytest.raises(StoreFailed) as caught:
-        fetch(session_factory, news_client)
-    assert str(caught.value) == "the news about ORCL could not be stored: DataError"
-    printed = "".join(traceback.format_exception(caught.value))
-    assert "QUOTED" not in printed + caplog.text + "".join(capsys.readouterr())
+    result = fetch(session_factory, news_client)
+    assert result.notes[0] == "could not be stored: DataError"
+    printed = repr(result) + caplog.text + "".join(capsys.readouterr())
+    assert "QUOTED" not in printed
 
 
-def refused_by_the_database(session, ticker, rows, versions):
+def refused_by_the_database(session, ticker, rows, *_):
     session.execute(text("SELECT CAST(:value AS integer)"), {"value": rows[0]["headline"]})
+
+
+def test_one_stock_that_cannot_be_stored_does_not_end_the_run(
+    finnhub, news_client, session_factory, monkeypatch
+) -> None:
+    finnhub.articles = {"ORCL": [article(1, noon(2))], "JPM": [article(2, noon(2))]}
+    real = fetch_module._store
+
+    def store(session, ticker, *rest):
+        if ticker == "ORCL":
+            refused_by_the_database(session, ticker, *rest)
+        return real(session, ticker, *rest)
+
+    monkeypatch.setattr(fetch_module, "_store", store)
+    results = fetch_news(
+        ["ORCL", "JPM"], session_factory, news_client, day(8), day(1), timedelta(0)
+    )
+    assert (results["ORCL"].complete, results["ORCL"].stored.articles) == (False, 0)
+    assert (results["JPM"].complete, results["JPM"].stored.articles) == (True, 1)
+    # A reader isn't told "no news" either.
+    assert "not stored yet" in known(session_factory, now(), since=noon(3)).note
 
 
 # The command
@@ -332,20 +499,75 @@ def refused_by_the_database(session, ticker, rows, versions):
 
 def test_the_command(finnhub, make_client, settings, session_factory, capsys) -> None:
     finnhub.articles["ORCL"] = [article(1, noon(2), headline="QUOTED")]
-    assert main(["orcl"], settings, session_factory) == 0
+    assert main(["orcl"], settings) == 0
     printed = capsys.readouterr().out
     assert printed == "ORCL: ok, 1 new articles, 1 new links\n"
     finnhub.fails = lambda params: True
-    assert main(["JPM"], settings, session_factory) == 1
-    old = ["JPM", "--from", str(day(500)), "--to", str(day(400))]
-    assert main(old, settings, session_factory) == 1
+    assert main(["JPM"], settings) == 1
+    assert main(["JPM", "--from", str(day(500)), "--to", str(day(400))], settings) == 1
+
+
+def test_the_command_fails_if_news_may_be_missing(
+    finnhub, make_client, settings, session_factory, monkeypatch, capsys
+) -> None:
+    finnhub.articles["ORCL"] = [article(n, noon(2)) for n in range(1, 61)]
+    assert main(["ORCL"], settings) == 1
+    assert f"may have left some out: {day(2)}" in capsys.readouterr().out
+    finnhub.articles["JPM"] = [article(99, noon(2))]
+    assert main(["JPM", "--from", str(day(500))], settings) == 1
+    assert "JPM: ok" in capsys.readouterr().out
+    monkeypatch.setattr(fetch_module, "_store", refused_by_the_database)
+    assert main(["JPM"], settings) == 1
+    assert "could not be stored" in capsys.readouterr().out
 
 
 def test_without_a_key_nothing_is_asked(finnhub, settings, session_factory, capsys) -> None:
     empty = settings.model_copy(update={"finnhub_api_key": type(settings.finnhub_api_key)("")})
-    assert main(["ORCL"], empty, session_factory) == 1
+    assert main(["ORCL"], empty) == 1
     assert "X-Finnhub-Token is empty" in capsys.readouterr().out
     assert finnhub.asked == []
+
+
+@pytest.mark.parametrize(
+    "database",
+    [
+        pytest.param({}, id="not-set"),
+        pytest.param({"database_url": "postgresql://u:PASSWORD@localhost:5433/fathom"}, id="main"),
+        # Postgres then takes the name of the user.
+        pytest.param({"database_url": "postgresql://fathom:PASSWORD@localhost:5433"}, id="none"),
+        pytest.param(
+            {"database_url": "postgresql://u:PASSWORD@localhost:5433/x?dbname=fathom"}, id="hidden"
+        ),
+        pytest.param({"database_url": "PASSWORD"}, id="nonsense"),
+    ],
+)
+def test_the_command_wants_a_database_that_is_not_the_main_one(
+    finnhub, monkeypatch, capsys, database
+) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    # Should the check ever break, this test must still not reach the real database.
+    monkeypatch.setattr(command, "make_engine", lambda url: pytest.fail("connected"))
+    settings = Settings(_env_file=None, finnhub_api_key="SECRET-KEY", **database)
+    assert main(["ORCL"], settings) == 1
+    printed = capsys.readouterr().out
+    assert printed.startswith("Set DATABASE_URL to the database for the news")
+    assert (printed.count("\n"), "PASSWORD" in printed, finnhub.asked) == (1, False, [])
+
+
+def test_a_default_database_is_not_a_choice(finnhub, monkeypatch, capsys) -> None:
+    class OtherDefault(Settings):
+        database_url: str = "postgresql://u:p@localhost:5433/other"
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(command, "make_engine", lambda url: pytest.fail("connected"))
+    assert main(["ORCL"], OtherDefault(_env_file=None, finnhub_api_key="SECRET-KEY")) == 1
+    assert capsys.readouterr().out.startswith("Set DATABASE_URL")
+
+
+def test_a_database_that_does_not_answer_is_one_line(finnhub, settings, capsys) -> None:
+    gone = settings.model_copy(update={"database_url": "postgresql://u:PASSWORD@localhost:1/x"})
+    assert main(["ORCL"], gone) == 1
+    assert capsys.readouterr().out == "the database gave an error: OperationalError\n"
 
 
 def test_the_key_is_not_written_down(finnhub, news_client, session_factory) -> None:

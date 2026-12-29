@@ -21,6 +21,8 @@ WEB_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 class Reading:
     """`rows` are column values. The rest says what was wrong, by article id, never by its text."""
 
+    fetch_id: int
+    size: int  # how many entries the answer had, whatever they were
     rows: list[dict[str, Any]] = field(default_factory=list)
     undated: set[int] = field(default_factory=set)
     without_link: set[int] = field(default_factory=set)
@@ -29,7 +31,7 @@ class Reading:
 
 def read_answer(answer: Answer, first: date) -> Reading:
     """`first` is the first day that was asked for."""
-    reading = Reading()
+    reading = Reading(answer.fetch_id, size=len(answer.data))
     for given in answer.data:
         article_id = given.get("id") if isinstance(given, dict) else None
         headline = _text(given.get("headline")) if isinstance(given, dict) else None

@@ -81,6 +81,11 @@ def test_what_a_check_teaches_is_used_for_the_next_stock(finnhub, news_client) -
     assert [symbol for symbol, _, _ in finnhub.asked] == ["ORCL"] * 3 + ["JPM"]
 
 
+def test_the_length_of_an_answer_counts_its_repeated_and_useless_entries(web, news_client) -> None:
+    web.reply([None] * FULL)
+    assert ask(news_client, 3, 3)[0].maybe_cut == [day(3)]
+
+
 def test_after_a_question_without_an_answer_nothing_more_is_asked(finnhub, news_client) -> None:
     fill(finnhub, {2: 50, 6: 40})
     finnhub.fails = lambda params: params["to"] != day(1).isoformat()

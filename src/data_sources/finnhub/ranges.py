@@ -40,8 +40,8 @@ class Questions:
         self._complete_below = SEEN_IN_ONE_ANSWER
 
     def ask(self, ticker: str, first: date, last: date) -> Asked:
-        """After a question without an answer nothing more is asked about this ticker. That leaves
-        the failure as its newest row in source_fetches, where read.py looks for it."""
+        """After a question without an answer nothing more is asked about this ticker. Days whose
+        answer is then still in doubt are written down as such."""
         asked = Asked()
         to_check: list[tuple[Days, Reading]] = []
         days = (first, last)
@@ -58,12 +58,15 @@ class Questions:
                 newer_days, older_days = (middle + timedelta(days=1), days[1]), (days[0], middle)
                 newer = self._get(ticker, newer_days, asked)
                 older = self._get(ticker, older_days, asked)
-                self._complete_below = _size(whole)
+                self._complete_below = whole.size
                 to_check += [(older_days, older), (newer_days, newer)]
         except SourceUnavailable as exc:
             asked.reason = exc.reason
             open_checks = [d for d, reading in to_check if not self._is_complete(reading)]
             asked.unanswered = sorted([days, *open_checks])
+            if asked.readings:  # without any, the failed question itself says it all
+                for first, last in asked.unanswered:
+                    self._client.record_unchecked(ticker, first, last, "a long answer not checked")
         return asked
 
     def _get(self, ticker: str, days: Days, asked: Asked) -> Reading:
@@ -74,8 +77,4 @@ class Questions:
         return reading
 
     def _is_complete(self, reading: Reading) -> bool:
-        return _size(reading) < self._complete_below
-
-
-def _size(reading: Reading) -> int:
-    return len(reading.rows) + len(reading.unusable)
+        return reading.size < self._complete_below
