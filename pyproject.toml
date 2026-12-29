@@ -17,6 +17,21 @@ dependencies = [
     "pydantic==2.13.4",
     "pydantic-settings==2.14.2",
     "redis==8.1.0",
+    # Phase 1 imports (plans/phase-1-import-foundations.md, section 5): the old project's versions
+    # of these direct packages. Packages below them (e.g. python-dateutil, bokeh, curl-cffi) are
+    # newer than in the old venv. exchange-calendars is new to Fathom.
+    "alembic==1.19.1",
+    "backtesting==0.6.6",
+    "exchange-calendars==4.13.2",
+    "lxml==6.1.2",
+    "numpy==2.2.6",
+    "openpyxl==3.1.5",
+    "pandas==3.0.3",
+    "pandas-ta==0.4.71b0",
+    "requests==2.34.2",
+    "scipy==1.18.0",
+    "tenacity==9.1.4",
+    "yfinance==1.5.1",
 ]
 
 [dependency-groups]
@@ -30,7 +45,7 @@ dev = [
 [tool.uv]
 # 14-day rule: lock only versions published on or before this date, including transitive ones.
 # Move it to (install date - 14 days) whenever dependencies change (docs/decisions/0007).
-exclude-newer = "2026-10-06T23:59:59Z"
+exclude-newer = "2026-12-14T23:59:59Z"
 
 [tool.setuptools.packages.find]
 where = ["src"]
