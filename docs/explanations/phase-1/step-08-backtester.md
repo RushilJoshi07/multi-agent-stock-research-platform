@@ -180,7 +180,8 @@ Run on 2026-12-28:
   old luck test gave it the *best possible* p-value, because no number counts as "at least as good
   as" NaN. Tried on the old code with 20 random runs, it gave 1/21 ≈ 0.048, where the real answer
   was 0.57. It now gives no p-value.
-- `make test`: 733 passed, including the lookahead check described next. Lint clean.
+- `make test`: 861 passed with the price pipeline merged in, including the lookahead check described
+  next. Lint clean.
 
 ### Sacred Gate 1, no lookahead: a hole found, proved and blocked
 
