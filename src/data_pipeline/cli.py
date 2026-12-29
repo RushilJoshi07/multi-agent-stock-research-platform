@@ -4,6 +4,7 @@
   refetch            fetch the whole history again and rewrite the adjusted prices
   check-actions      look for new splits and dividends, and rewrite adjusted prices where needed
   universe-snapshot  store today's S&P 500 members; the next ingest fetches the new ones
+  nightly            ingest, then check-actions, then list S&P 500 members with no new price
 
 Every ticker that failed is printed by name, and every missing day with its ticker. The exit code
 is 1 if any ticker failed or any day is missing, even if everything else was stored.
@@ -26,6 +27,7 @@ from data_pipeline.ingest.runner import (
     full_refetch,
     ingest_daily,
 )
+from data_pipeline.nightly import NightlySummary, run_nightly
 from data_pipeline.universe import all_tickers
 from data_pipeline.universe_snapshot import SnapshotSummary, take_snapshot
 
@@ -48,7 +50,7 @@ def main(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("command", choices=[*PRICE_COMMANDS, "universe-snapshot"])
+    parser.add_argument("command", choices=[*PRICE_COMMANDS, "universe-snapshot", "nightly"])
     command = parser.parse_args(argv).command
     now = now or datetime.now(tz=UTC)
     session_factory = session_factory or sessionmaker(bind=get_engine())
@@ -60,6 +62,13 @@ def main(
             print(f"No snapshot was stored: {exc}")
             return 1
         return 0
+
+    if command == "nightly":
+        # Before the work: the log file collects every night, and a crash needs a time too.
+        print(f"Nightly job, {now.astimezone(UTC).isoformat(timespec='seconds')}", flush=True)
+        nightly = run_nightly(now, session_factory)
+        print_nightly(nightly)
+        return 0 if nightly.ok else 1
 
     with session_factory() as session:
         tickers = all_tickers(session)
@@ -94,6 +103,15 @@ def print_actions(summary: ActionsSummary) -> None:
     _print_each("New splits or dividends", summary.new_actions)
     _print_each("Failed", summary.failed)
     _print_each(KEPT_VOLUMES, _dates(summary.kept_volumes))
+
+
+def print_nightly(summary: NightlySummary) -> None:
+    print_ingest(summary.ingest)
+    print_actions(summary.actions)
+    _print_each(
+        f"S&P 500 members without a price for {summary.last_session}",
+        {t: f"latest is {day}" if day else "no prices at all" for t, day in summary.stale.items()},
+    )
 
 
 def print_snapshot(summary: SnapshotSummary) -> None:

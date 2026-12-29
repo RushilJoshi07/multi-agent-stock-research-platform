@@ -6,7 +6,7 @@ UV_BIN ?= $(HOME)/.local/uv/0.12.23
 UV := $(UV_BIN)/uv
 NPM := cd web && PATH="$(NODE24_BIN):$$PATH" npm
 
-.PHONY: up down ps logs migrate test test-web lint gate
+.PHONY: up down ps logs migrate test test-web lint gate nightly nightly-plist nightly-install
 
 # Start Postgres, Redis, the API and the web app; return once all four are healthy.
 # BUILDX_NO_DEFAULT_ATTESTATIONS=1: the default build-provenance attestation records the build
@@ -46,3 +46,25 @@ lint:
 gate:
 	@test -n "$(PHASE)" || { echo "usage: make gate PHASE=<n>"; exit 2; }
 	FATHOM_GATE=1 $(UV) run pytest tests/gates/test_phase$(PHASE)_gate.py -m gate -v -rA
+
+# The nightly price job: new prices up to the last completed session, then splits and dividends.
+# Downloads from Yahoo (free). Safe to run by hand, any number of times. Needs `make up`.
+nightly:
+	$(UV) run --frozen python -m data_pipeline.cli nightly
+
+NIGHTLY_LABEL := com.fathom.nightly-prices
+NIGHTLY_AGENT := $(HOME)/Library/LaunchAgents/$(NIGHTLY_LABEL).plist
+
+# Print the launchd job with this checkout's paths filled in. Changes nothing.
+nightly-plist:
+	@sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@HOME@|$(HOME)|g' ops/launchd/$(NIGHTLY_LABEL).plist
+
+# Schedule it on this Mac, Monday to Saturday at 19:00. Only a person runs this, from the main
+# checkout and after the merge: the job runs whatever code is checked out here at 19:00.
+# To stop it later: launchctl bootout gui/<your user id>/com.fathom.nightly-prices
+nightly-install:
+	mkdir -p "$(HOME)/Library/Logs/fathom" "$(HOME)/Library/LaunchAgents"
+	$(MAKE) -s nightly-plist > "$(NIGHTLY_AGENT)"
+	plutil -lint "$(NIGHTLY_AGENT)"
+	launchctl bootout gui/$$(id -u)/$(NIGHTLY_LABEL) 2>/dev/null || true
+	launchctl bootstrap gui/$$(id -u) "$(NIGHTLY_AGENT)"
