@@ -5,14 +5,23 @@ Plan step 9 of [the Phase 1 plan](../../../plans/phase-1-import-foundations.md),
 ## 1. What this does, and what it doesn't
 
 Prices go out of date every trading day. This job brings them up to date by itself. Each run does
-three things, using the pipeline from [step 09](step-09-price-pipeline.md):
+four things, using the pipeline from [step 09](step-09-price-pipeline.md):
 
-1. `ingest`: store every new day, up to the last finished trading day.
-2. `check-actions`: look for new splits and dividends, and correct the older prices they change.
-3. List every S&P 500 member that still has no price for the last trading day.
+1. Refresh the S&P 500 list, if it is six days old ([step 13](step-13-stopped-stocks.md)).
+2. `ingest`: store every new day, up to the last finished trading day, and correct the last five
+   ([step 12](step-12-price-corrections.md)).
+3. `check-actions`: look for new splits and dividends, and correct the older prices they change.
+4. List every S&P 500 member that still has no price for the last trading day.
 
-**It is written and tested, but not installed.** Nothing runs by itself yet. Installing changes the
-Mac's own schedule, so a person does it, with `make nightly-install`.
+**Installed on 2026-12-29** with `make nightly-install`, for Monday to Saturday at 19:00. Installing changes
+the Mac's own schedule, so it happens only when a person says so.
+
+To remove it:
+
+```
+launchctl bootout gui/$(id -u)/com.fathom.nightly-prices
+rm ~/Library/LaunchAgents/com.fathom.nightly-prices.plist
+```
 
 It doesn't send an alert. A failure is written to a log file and to the exit code. Alerts are
 planned for Phase 6.
@@ -22,7 +31,7 @@ planned for Phase 6.
 ### `src/data_pipeline/nightly.py`
 
 ```python
-ingest = ingest_daily(tickers, now, session_factory)
+ingest = ingest_daily(tickers, now, session_factory, recheck_from=...)
 actions = check_corporate_actions(tickers, now, session_factory)
 ```
 
@@ -43,10 +52,10 @@ without trading. The plan had asked for the job to do nothing on such days, so t
 Mac was off for a week, the next run fetches the whole week.
 
 ```python
-return not (self.ingest.failed or self.ingest.missing_bars or self.actions.failed or self.stale)
+return self.ingest.ok and not (self.actions.failed or self.stale)
 ```
 
-A run counts as good only if all four are empty. `stale` looks at the result, not at the work: even
+A run counts as good only if nothing failed, no bar is missing and every correction worked. `stale` looks at the result, not at the work: even
 if every step claims success, a member without the latest price makes the run fail.
 
 ### The command, in `cli.py`
@@ -84,10 +93,9 @@ at 19:00, run `make nightly`, and add the output to `~/Library/Logs/fathom/night
 - **launchd, not a job queue (arq).** The plan uses arq for later scheduled work. Adding it now, for
   one job, means another service that must be running. The job itself is an ordinary command, so
   moving it later means replacing only the schedule file.
-- **Report a dead stock every night, for now.** If a company is bought and its shares stop trading,
-  the job fails for it every night and ends with exit code 1. Dropping stocks automatically after a
-  failure was rejected: a stock with a two-day Yahoo problem would silently vanish. The better
-  answer is a mark that a person sets. That is a decision for the user.
+- **A person marks a dead stock, the job doesn't.** Dropping stocks automatically after a failure was
+  rejected: a stock with a two-day Yahoo problem would silently vanish. The mark came later, in
+  [step 13](step-13-stopped-stocks.md).
 
 ## 4. Concepts introduced
 
@@ -104,29 +112,27 @@ stock Yahoo has nothing for, a crash, and the printed schedule file.
 The important one is `test_a_failed_actions_check_is_not_ok_and_the_next_run_repairs_the_prices`. It
 failed on the first version: the prices stayed on two scales, 100 and 99.
 
-**One real run by hand**, on 2026-12-29, took 7 minutes. 512 stocks were already up to date. It recorded the
-splits and dividends of six new members. Only the five companies that were bought failed, so the job ended
-as failed. That is correct today, and it shows why those stocks need a mark.
+**Two real runs by hand**, on 2026-12-29:
 
-**Known problem, to settle before installing: 19:00 is too early for final numbers.** The market closes
-at 16:00. The catch-up showed that prices downloaded 2.6 hours after the close were still changed by Yahoo
-later: nearly every volume, and some opens, highs and lows ([step 10](step-10-catch-up.md), section 5).
-Closing prices weren't. The job never downloads a stored day again, so those early numbers would stay.
-Possible fixes: run later in the evening, or download the last few stored days again each night. The second is
-better, because it doesn't rely on guessing when Yahoo is finished. It changes the rule that raw prices
-are never rewritten, so it is the user's decision.
+- The first took 7 minutes. 512 stocks were already up to date. Only the five companies that were bought
+  failed, so the job ended as failed. That showed why those stocks need a mark.
+- The second, with the corrections of steps 12 and 13, took about 13 minutes, because it downloads five days for
+  every stock again. No failure, no missing day, no value changed: the repair had just run. Exit code 0.
+
+**19:00 is too early for final numbers, and that is now handled.** Prices downloaded 2.6 hours after the
+close were still changed by Yahoo later ([step 10](step-10-catch-up.md), section 5). The job now downloads
+the last five sessions again each night ([step 12](step-12-price-corrections.md)).
 
 **What this doesn't prove:**
 
-- That the schedule works. The file is valid, but it has never been installed, so waking from sleep
-  and running without a terminal are untested. The gate can't test it, so STATUS.md
-  lists it as NOT CHECKED.
-- That it survives a restart of the Mac. The database container has no automatic restart. After a
-  reboot the job probably fails every night until someone runs `make up`. The next good run then
-  fetches the missed days.
+- That the schedule works. Starting the job by hand says nothing about that. The gate can't test it, so
+  STATUS.md records the first run that started by itself.
+- That it survives a restart of the Mac. The containers now have a restart policy
+  (`unless-stopped`), but that works only once Docker Desktop itself is running, and whether it starts
+  at login is unchecked. The next good run fetches the missed days.
 
-**The job runs whatever code is checked out at 19:00.** Install it only after this branch is merged,
-from the main folder and not from a worktree.
+**The job runs whatever code is checked out at 19:00** in the main folder. `make nightly-install` refuses
+to run in a worktree.
 
 ## 6. Interview defense
 
@@ -143,5 +149,4 @@ freshness check, which reads the stored prices and not the job's own opinion of 
 
 ## 7. What comes next
 
-The Phase 1 gate. "The nightly job ran by itself" stays open until the schedule has been installed
-and one real night has passed.
+[Step 12](step-12-price-corrections.md): correcting prices that were downloaded too early.
