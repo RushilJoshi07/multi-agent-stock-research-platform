@@ -58,6 +58,22 @@ class Past:
             )
             self.session.flush()
             self.session.add(NewsArticleTicker(article_id=self.articles, ticker="ORCL", **times))
+        self.noted_as_stored(at or published)
+
+    def noted_as_stored(self, at: datetime) -> None:
+        """What is written together with the articles of an answer."""
+        question = self.session.get_one(SourceFetch, self.last_question)
+        self.session.add(
+            SourceFetch(
+                source="finnhub",
+                endpoint="/company-news",
+                params={**question.params, "symbol": "ORCL", "answers": [question.id]},
+                outcome=OK,
+                attempts=0,
+                requested_at=at,
+                fetched_at=at,
+            )
+        )
         self.session.flush()
 
     def read(self, days: int, reader=LiveReader, at=T) -> News:
@@ -165,6 +181,21 @@ def test_an_answer_with_only_articles_already_stored_counts_as_stored(past: Past
     past.asked(OK, 7, 1, at=T - timedelta(days=1))
     past.stored(T - timedelta(days=5), at=T - timedelta(days=1))
     past.asked(OK, 7, 0)
+    assert past.read(2).outcome == OK
+    past.noted_as_stored(T)
+    assert past.read(2).outcome == EMPTY
+
+
+def test_the_note_of_another_run_does_not_count(past: Past) -> None:
+    """Two runs at once: the other one stored its answer, and this one is still storing."""
+    past.asked(OK, 7, 0, at=T - 2 * HOUR)
+    other = past.last_question
+    past.asked(OK, 7, 0, at=T - HOUR)
+    mine, past.last_question = past.last_question, other
+    past.noted_as_stored(T)
+    assert past.read(2).outcome == OK
+    past.last_question = mine
+    past.noted_as_stored(T)
     assert past.read(2).outcome == EMPTY
 
 

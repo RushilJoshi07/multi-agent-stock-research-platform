@@ -1,7 +1,11 @@
-"""Finnhub's address and key, and the one question Fathom asks it."""
+"""Finnhub's address and key, and the one question Fathom asks it.
+
+Besides questions, source_fetches holds two kinds of notes about news, both with 0 attempts:
+"unavailable" for answers that can't be relied on (record_doubt), and "ok" for answers whose
+articles are stored (written by fetch.py). They are not answers from Finnhub.
+"""
 
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -20,22 +24,21 @@ class FinnhubClient(SourceClient):
 
     def company_news(self, ticker: str, first: date, last: date, cache_for: timedelta) -> Answer:
         """The articles about `ticker` from `first` to `last`, both included."""
-        return self.get(COMPANY_NEWS, question(ticker, first, last), cache_for)
+        params = question(ticker, first, last)
+        # Only [] means "no news". {} or null is an answer nobody understands.
+        answer = self.get(COMPANY_NEWS, params, cache_for, is_empty=lambda data: data == [])
+        if not isinstance(answer.data, list):
+            # source_fetches already says "ok" for it. The note keeps readers from relying on that.
+            reason = "the answer is not a list of articles"
+            self.record_doubt(ticker, first, last, reason)
+            raise SourceUnavailable(self.source, reason)
+        return answer
 
-    def record_unchecked(self, ticker: str, first: date, last: date, reason: str) -> None:
-        """Note that the answers about these days may lack articles, because the check for that got
-        no answer. Known by its 0 attempts; read.py then doesn't rely on those answers."""
+    def record_doubt(self, ticker: str, first: date, last: date, reason: str) -> None:
+        """Note that the answers about these days can't be relied on. Known by its 0 attempts."""
         now = datetime.now(tz=UTC)
         params = question(ticker, first, last)
         self._record(COMPANY_NEWS, params, Outcome.UNAVAILABLE, now, 0, None, reason)
-
-    def _ask(self, method: str, path: str, content: dict[str, str]) -> tuple[Any, int]:
-        # Checked here, before the answer is written down: an answer that isn't a list must be
-        # recorded as "unavailable". As "ok" or "empty" it would later be read as "no news".
-        data, status = super()._ask(method, path, content)
-        if not isinstance(data, list):
-            raise SourceUnavailable(self.source, "the answer is not a list of articles", status)
-        return data, status
 
 
 def question(ticker: str, first: date, last: date) -> dict[str, str]:

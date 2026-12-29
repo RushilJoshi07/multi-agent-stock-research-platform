@@ -56,9 +56,8 @@ def test_an_article_and_its_link_are_stored(finnhub, news_client, session_factor
     finnhub.articles["ORCL"] = [article(1, noon(2))]
     result = fetch(session_factory, news_client)
     assert (result.outcome, result.stored.articles, result.stored.links) == ("ok", 1, 1)
-    [row], [link], [asked] = (
-        table(session_factory, model) for model in (NewsArticle, NewsArticleTicker, SourceFetch)
-    )
+    [row], [link] = table(session_factory, NewsArticle), table(session_factory, NewsArticleTicker)
+    [asked] = questions(session_factory)
     assert (row.headline, row.available_at) == ("Made-up headline 1", noon(2))
     assert (link.ticker, link.available_at) == ("ORCL", noon(2))
     for stored in (row, link):
@@ -78,6 +77,11 @@ def both(session_factory: Sessions) -> list:
     return table(session_factory, NewsArticle) + table(session_factory, NewsArticleTicker)
 
 
+def questions(session_factory: Sessions) -> list[SourceFetch]:
+    """Without the notes."""
+    return [row for row in table(session_factory, SourceFetch) if row.attempts]
+
+
 def vars_of(row) -> dict:
     return {column.key: getattr(row, column.key) for column in row.__table__.columns}
 
@@ -92,7 +96,7 @@ def test_the_time_of_a_cached_answer_is_when_it_was_fetched(
         session.execute(text("DELETE FROM news_article_tickers"))
         session.execute(text("DELETE FROM news_articles"))
     fetch(session_factory, news_client, cache_for=hour)
-    [row], [asked] = table(session_factory, NewsArticle), table(session_factory, SourceFetch)
+    [row], [asked] = table(session_factory, NewsArticle), questions(session_factory)
     assert (row.fetched_at, row.fetch_id, len(finnhub.asked)) == (asked.fetched_at, asked.id, 1)
     assert row.stored_at > row.fetched_at
 
@@ -183,7 +187,9 @@ def test_an_answer_to_another_run_that_came_after_this_one_began_does_not_count(
     earlier(session_factory, "ok", 5, 1, noon(1))
     earlier(session_factory, "empty", 5, 1, noon(1) + SECOND)
     reading = read_answer(Answer([article(1, noon(3))], noon(1), 1), day(5))
-    store_news("ORCL", Asked(readings=[reading]), session_factory, run_started=noon(1))
+    store_news(
+        "ORCL", Asked((day(5), day(1)), readings=[reading]), session_factory, run_started=noon(1)
+    )
     assert table(session_factory, NewsArticleTicker)[0].available_at == noon(3)
 
 
@@ -224,7 +230,7 @@ def test_the_answer_that_brought_an_article_is_not_an_earlier_one(
         with pytest.raises(ZeroDivisionError):
             fetch(session_factory, news_client, cache_for=hour)
     fetch(session_factory, news_client, cache_for=hour)
-    assert len(table(session_factory, SourceFetch)) == len(finnhub.asked)
+    assert len(questions(session_factory)) == len(finnhub.asked)
     times = {link.available_at for link in table(session_factory, NewsArticleTicker)}
     assert times == {noon(4)}
 
@@ -270,7 +276,9 @@ def test_two_runs_can_store_the_same_articles_at_once(session_factory) -> None:
     start = threading.Barrier(2)
 
     def run(data: list) -> Stored:
-        asked = Asked(readings=[read_answer(Answer(data, asked_at, fetch_id), day(3))])
+        asked = Asked(
+            (day(5), day(1)), readings=[read_answer(Answer(data, asked_at, fetch_id), day(3))]
+        )
         start.wait()
         return store_news("ORCL", asked, session_factory, run_started=asked_at)
 
@@ -352,9 +360,12 @@ def test_an_answer_that_is_not_a_list_is_unavailable_and_not_no_news(
     web, news_client, session_factory, data
 ) -> None:
     web.reply(data)
-    result = fetch(session_factory, news_client, cache_for=timedelta(hours=1))
+    result = fetch(session_factory, news_client, last=0, cache_for=timedelta(hours=1))
     assert result.outcome == "unavailable"
-    assert [row.outcome for row in table(session_factory, SourceFetch)] == ["unavailable"]
+    # The shared client wrote "ok" down before we looked. The second row takes it back.
+    rows = [(row.outcome, row.attempts) for row in table(session_factory, SourceFetch)]
+    assert rows == [("ok", 1), ("unavailable", 0)]
+    assert known(session_factory, now(), since=noon(3)).outcome == "unavailable"
 
 
 def test_more_than_a_year_ago_is_not_covered_and_not_asked(
@@ -490,7 +501,85 @@ def test_one_stock_that_cannot_be_stored_does_not_end_the_run(
     )
     assert (results["ORCL"].complete, results["ORCL"].stored.articles) == (False, 0)
     assert (results["JPM"].complete, results["JPM"].stored.articles) == (True, 1)
-    # A reader isn't told "no news" either.
+
+
+def test_news_that_could_not_be_stored_is_not_called_no_news(
+    finnhub, news_client, session_factory, monkeypatch
+) -> None:
+    """An older article from the same days is stored, and doesn't stand for the new one."""
+    finnhub.articles["ORCL"] = [article(1, noon(5))]
+    fetch(session_factory, news_client, last=0)
+    assert known(session_factory, now(), since=noon(3)).outcome == "empty"
+    finnhub.articles["ORCL"].append(article(2, noon(2)))
+    monkeypatch.setattr(fetch_module, "_store", refused_by_the_database)
+    fetch(session_factory, news_client, last=0)
+    seen = known(session_factory, now(), since=noon(3))
+    assert (seen.articles, seen.outcome) == ((), "ok")
+    assert seen.note == f"Finnhub had news that is not stored yet: {day(3)} to {day(0)}"
+
+
+def test_news_is_not_called_no_news_between_the_answer_and_the_commit(
+    finnhub, news_client, session_factory, monkeypatch
+) -> None:
+    finnhub.articles["ORCL"] = [article(1, noon(5))]
+    fetch(session_factory, news_client, last=0)
+    finnhub.articles["ORCL"].append(article(2, noon(2)))
+    real, meanwhile = fetch_module._store, []
+
+    def store(*arguments):
+        result = real(*arguments)
+        meanwhile.append(known(session_factory, now(), since=noon(3)))
+        return result
+
+    monkeypatch.setattr(fetch_module, "_store", store)
+    fetch(session_factory, news_client, last=0)
+    assert (meanwhile[0].articles, meanwhile[0].outcome) == ((), "ok")
+    assert "not stored yet" in meanwhile[0].note
+    after = known(session_factory, now(), since=noon(3))
+    assert ([a.article_id for a in after.articles], after.outcome) == ([2], "ok")
+    assert "not stored yet" not in after.note
+
+
+@pytest.mark.parametrize("cache_for", [timedelta(0), HOUR])
+def test_an_answer_without_anything_new_is_noted_as_stored(
+    finnhub, news_client, session_factory, cache_for
+) -> None:
+    finnhub.articles["ORCL"] = [article(1, noon(5))]
+    for _ in range(2):
+        fetch(session_factory, news_client, last=0, cache_for=cache_for)
+        seen = known(session_factory, now(), since=noon(3))
+        assert (seen.outcome, seen.note.startswith("no news")) == ("empty", True)
+
+
+def test_the_note_that_news_is_stored_is_not_an_answer_from_finnhub(
+    finnhub, news_client, session_factory
+) -> None:
+    """It is written after the answer, and an article that came out in between wasn't in it."""
+    finnhub.articles["ORCL"] = [article(1, noon(5))]
+    fetch(session_factory, news_client, last=0)
+    question, note = table(session_factory, SourceFetch)
+    assert (note.outcome, note.attempts) == ("ok", 0)
+    assert note.params == {**question.params, "answers": [question.id]}
+    # Not compared with the question: the database's clock can be some milliseconds behind ours.
+    assert note.fetched_at >= table(session_factory, NewsArticleTicker)[0].stored_at
+    assert known(session_factory, now(), since=noon(3)).known_until == question.fetched_at
+
+    with session_factory.begin() as session:
+        for number, at in ((question.id, noon(3)), (note.id, noon(1))):
+            session.get_one(SourceFetch, number).fetched_at = at
+    finnhub.articles["ORCL"].append(article(2, noon(2)))
+    fetch(session_factory, news_client, last=0)
+    links = {
+        link.article_id: link.available_at for link in table(session_factory, NewsArticleTicker)
+    }
+    assert links[2] == noon(2)
+
+
+def test_an_answer_with_only_useless_entries_is_not_called_no_news(
+    finnhub, news_client, session_factory
+) -> None:
+    finnhub.articles["ORCL"] = [article(1, noon(2), headline="")]
+    fetch(session_factory, news_client, last=0)
     assert "not stored yet" in known(session_factory, now(), since=noon(3)).note
 
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
@@ -19,7 +19,7 @@ from data_sources.finnhub.client import COMPANY_NEWS, FinnhubClient, question, t
 from data_sources.finnhub.ranges import Asked, Questions
 from data_sources.finnhub.read import NEVER_ANY, has_any_news
 from data_sources.formats import Outcome, Source
-from data_sources.models import NewsArticle, NewsArticleTicker
+from data_sources.models import NewsArticle, NewsArticleTicker, SourceFetch
 
 ONE_YEAR = timedelta(days=365)
 # Long enough to repeat a run that broke off, short enough not to miss news.
@@ -120,7 +120,31 @@ def store_news(
     rows = [first_versions[article_id] for article_id in sorted(first_versions)]
     with session_factory.begin() as session:
         earlier = _earlier_answers(session, ticker, asked, run_started)
-        return _store(session, ticker, rows, versions, earlier)
+        stored = _store(session, ticker, rows, versions, earlier)
+        _note_as_stored(session, ticker, asked)
+        return stored
+
+
+def _note_as_stored(session: Session, ticker: str, asked: Asked) -> None:
+    """Written with the articles or not at all. Without it, read.py says "not stored yet". It names
+    the answers. "Any note after the answer" wouldn't do: another run can be storing its own at the
+    same moment, and the database's clock isn't exactly ours. An answer of which nothing could be
+    used isn't named."""
+    now = func.clock_timestamp()  # the database's clock, like stored_at, and after all of them
+    session.add(
+        SourceFetch(
+            source=Source.FINNHUB,
+            endpoint=COMPANY_NEWS,
+            params={
+                **question(ticker, *asked.days),
+                "answers": [reading.fetch_id for reading in asked.readings if reading.rows],
+            },
+            outcome=Outcome.OK,
+            attempts=0,
+            requested_at=now,
+            fetched_at=now,
+        )
+    )
 
 
 def _store(
@@ -191,7 +215,7 @@ def _earlier_answers(
             answer.fetched_at,
         )
         for answer in session.scalars(answers)
-        if answer.id not in own
+        if answer.attempts and answer.id not in own  # without attempts it is a note
     ]
 
 

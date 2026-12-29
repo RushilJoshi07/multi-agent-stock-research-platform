@@ -2,7 +2,7 @@
 untrusted: see articles.py."""
 
 from collections import Counter
-from collections.abc import Container, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
@@ -66,16 +66,11 @@ def news(reader: LiveReader | BacktestReader, ticker: str, since: datetime) -> N
         .order_by(article.available_at.desc(), article.article_id.desc())
     )
     articles = tuple(reader.session.scalars(known.where(article.available_at >= since)))
-    stored = reader.session.execute(
-        known.with_only_columns(article.available_at, link.fetch_id)
-    ).all()
+    times = reader.session.scalars(known.with_only_columns(article.available_at))
+    per_day = Counter(_utc_day(published_at) for published_at in times)
 
     first, last = _utc_day(since), _utc_day(reader.at)
     questions = [q for q in _questions(reader, ticker) if q.first <= last and q.last >= first]
-    per_day = Counter(_utc_day(published_at) for published_at, _ in stored)
-    fetch_ids = {fetch_id for _, fetch_id in stored}
-    for question in questions:
-        question.find_out_if_stored(per_day, fetch_ids)
     states = {day: _state(day, last, questions) for day in _days(first, last)}
 
     full = tuple(day for day in _days(first, last) if per_day[day] >= SEEN_IN_ONE_ANSWER)
@@ -91,7 +86,7 @@ def news(reader: LiveReader | BacktestReader, ticker: str, since: datetime) -> N
             outcome = OUTCOMES[state]
             notes.insert(0, f"{state}: {_in_words(days)}")
     if not notes:
-        what = "news" if articles else "no news" if stored else NEVER_ANY
+        what = "news" if articles else "no news" if per_day else NEVER_ANY
         notes.append(f"{what}: {_in_words(states)}, asked until {known_until}")
     if full:
         notes.append(f"possibly incomplete, because there were so many: {_in_words(full)}")
@@ -104,33 +99,29 @@ def has_any_news(reader: LiveReader | BacktestReader, ticker: str) -> bool:
 
 
 class _Question:
-    def __init__(self, row: SourceFetch) -> None:
+    def __init__(self, row: SourceFetch, stored: set[int]) -> None:
         self.id, self.outcome, self.fetched_at = row.id, row.outcome, row.fetched_at
         self.first = date.fromisoformat(row.params["from"])
         self.last = date.fromisoformat(row.params["to"])
         self.answered = row.outcome in (Outcome.OK, Outcome.EMPTY)
-        # No real question: ranges.py notes that the answers about these days may lack articles.
+        # A note that the answers about these days can't be relied on.
         self.takes_back = row.outcome == Outcome.UNAVAILABLE and row.attempts == 0
-        self.is_stored = True
+        self.is_stored = row.outcome != Outcome.OK or row.id in stored
 
     def covers(self, day: date) -> bool:
         return self.first <= day <= self.last
-
-    def find_out_if_stored(self, stored_days: Container[date], fetch_ids: set[int]) -> None:
-        """An answer with articles of which none is visible is still being stored, or its storing
-        failed. Articles stored by an earlier run keep the number of that run's question, so an
-        article from these days counts as well."""
-        if self.outcome == Outcome.OK:
-            days = _days(self.first - ONE_DAY, self.last + ONE_DAY)
-            self.is_stored = self.id in fetch_ids or any(day in stored_days for day in days)
 
 
 def _questions(reader: LiveReader | BacktestReader, ticker: str) -> list[_Question]:
     """All questions about this ticker that had ended by the reader's moment, newest first."""
     symbol = to_finnhub(ticker)
     newest = latest_fetch(reader.at, Source.FINNHUB, COMPANY_NEWS, symbol=symbol)
-    every = newest.limit(None)
-    return [_Question(row) for row in reader.session.scalars(every)]
+    rows = reader.session.scalars(newest.limit(None)).all()
+    notes = [row for row in rows if row.outcome == Outcome.OK and row.attempts == 0]
+    # Only such a note says that an answer is stored. That older articles from the same days are
+    # visible proves nothing.
+    stored = {fetch_id for note in notes for fetch_id in note.params["answers"]}
+    return [_Question(row, stored) for row in rows if row not in notes]
 
 
 def _state(day: date, last: date, questions: list[_Question]) -> DayState:

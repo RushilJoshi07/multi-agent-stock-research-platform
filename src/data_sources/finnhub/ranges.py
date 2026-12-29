@@ -24,6 +24,7 @@ Days = tuple[date, date]
 
 @dataclass
 class Asked:
+    days: Days
     readings: list[Reading] = field(default_factory=list)  # overlapping, in the order they came
     unanswered: list[Days] = field(default_factory=list)  # no answer, or only a part of it
     reason: str = ""
@@ -42,7 +43,7 @@ class Questions:
     def ask(self, ticker: str, first: date, last: date) -> Asked:
         """After a question without an answer nothing more is asked about this ticker. Days whose
         answer is then still in doubt are written down as such."""
-        asked = Asked()
+        asked = Asked((first, last))
         to_check: list[tuple[Days, Reading]] = []
         days = (first, last)
         try:
@@ -66,7 +67,7 @@ class Questions:
             asked.unanswered = sorted([days, *open_checks])
             if asked.readings:  # without any, the failed question itself says it all
                 for first, last in asked.unanswered:
-                    self._client.record_unchecked(ticker, first, last, "a long answer not checked")
+                    self._client.record_doubt(ticker, first, last, "a long answer not checked")
         return asked
 
     def _get(self, ticker: str, days: Days, asked: Asked) -> Reading:
