@@ -6,15 +6,18 @@ is refused. The tests with SloppyBroker don't rely on the second.
 """
 
 import threading
-from datetime import UTC, datetime
+import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 import requests
 from sqlalchemy import event, func, select
+from sqlalchemy.exc import OperationalError
 
 from data_sources.alpaca import orders as orders_module
 from data_sources.alpaca.orders import (
+    WAIT_BEFORE_SENDING_AGAIN,
     OrderConflict,
     OrderRefused,
     OrderUnclear,
@@ -23,8 +26,10 @@ from data_sources.alpaca.orders import (
 )
 from data_sources.models import PaperOrder, SourceFetch
 
-ORDER = ("decision-1", "ORCL", "buy", 3, "limit", Decimal("10.50"))
-OUR_ID = client_order_id("decision-1")
+DECISION = uuid.UUID("6f1c2f0e-8d3b-4c53-9a57-3f4f3f6d1a01")
+ORDER = (DECISION, "ORCL", "buy", 3, "limit", Decimal("10.50"))
+OUR_ID = client_order_id(DECISION)
+SECOND = timedelta(seconds=1)
 
 
 class SloppyBroker:
@@ -32,22 +37,33 @@ class SloppyBroker:
 
     def __init__(self) -> None:
         self.orders: list[dict] = []
+        self.on_the_way: list[dict] = []
         self.calls: list[str] = []
-        # What happens to the next requests: "lost", "answer lost", a (status, data) reply, or None.
-        self.trouble: list = []
+        # What happens to the next POSTs and GETs: "lost", "answer lost", "late" (lands when the
+        # test calls `land`), a (status, data) reply, or None.
+        self.post: list = []
+        self.get: list = []
 
     def request(self, method: str, url: str, **kwargs) -> requests.Response:
         self.calls.append(method)
         assert url.startswith("https://paper-api.alpaca.markets/v2/orders")
-        trouble = self.trouble.pop(0) if self.trouble else None
+        planned = self.post if method == "POST" else self.get
+        trouble = planned.pop(0) if planned else None
         if trouble == "lost":
             raise requests.ConnectionError("lost")
+        if trouble == "late":
+            self.on_the_way.append(kwargs["json"])
+            raise requests.Timeout("slow")
         if isinstance(trouble, tuple):
             return reply(*trouble)
         answer = self.take(kwargs["json"]) if method == "POST" else self.find(kwargs["params"])
         if trouble == "answer lost":
             raise requests.Timeout("slow")
         return answer
+
+    def land(self) -> None:
+        while self.on_the_way:
+            self.take(self.on_the_way.pop(0))
 
     def take(self, body: dict) -> requests.Response:
         self.orders.append(order_from(body, len(self.orders)))
@@ -103,10 +119,25 @@ def broker(monkeypatch: pytest.MonkeyPatch, sleeps) -> SloppyBroker:
     return made
 
 
+class Clock:
+    """The real time, moved forward by the test."""
+
+    def __init__(self) -> None:
+        self.ahead = timedelta(0)
+
+    def __call__(self) -> datetime:
+        return datetime.now(UTC) + self.ahead
+
+
 @pytest.fixture
-def place(settings, session_factory):
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def place(settings, session_factory, clock):
     def place(*order):
-        return PaperOrders(settings, session_factory).place(*(order or ORDER))
+        return PaperOrders(settings, session_factory, clock).place(*(order or ORDER))
 
     return place
 
@@ -130,81 +161,137 @@ def test_an_order_is_intended_sent_and_answered(broker, place, session_factory) 
         "limit_price": "10.50",
     }
     assert (sent["client_order_id"], sent["time_in_force"]) == (OUR_ID, "day")
-    assert statuses(session_factory) == ["intended", "accepted"]
+    # Asked first, also for a new decision.
+    assert broker.calls == ["GET", "POST"]
+    assert statuses(session_factory) == ["intended", "sending", "accepted"]
     assert (row.status, row.broker_order_id, row.filled_quantity) == ("accepted", sent["id"], 0)
     with session_factory() as session:
         fetch = session.get(SourceFetch, row.fetch_id)
     assert row.available_at == row.fetched_at == fetch.fetched_at
 
 
-def test_the_intention_is_stored_before_anything_is_sent(broker, place, session_factory) -> None:
+def test_every_try_is_stored_before_it_is_sent(broker, place, session_factory, clock) -> None:
     seen = []
-    real = broker.take
-    broker.take = lambda body: seen.append(statuses(session_factory)) or real(body)
+    real = broker.request
+
+    def request(method, *args, **kwargs):
+        if method == "POST":
+            seen.append(statuses(session_factory))
+        return real(method, *args, **kwargs)
+
+    requests.request = request  # the broker fixture puts the real one back
+    broker.post = ["lost"]
+    with pytest.raises(OrderUnclear):
+        place()
+    clock.ahead += WAIT_BEFORE_SENDING_AGAIN
     place()
-    assert seen == [["intended"]]
+    assert seen == [["intended", "sending"], ["intended", "sending", "unknown", "sending"]]
 
 
 def test_a_market_order_has_no_limit_price(broker, place) -> None:
-    row = place("d", "BRK-B", "sell", Decimal("0.5"), "market")
+    row = place(DECISION, "BRK-B", "sell", Decimal("0.5"), "market")
     assert (broker.orders[0]["symbol"], broker.orders[0]["qty"]) == ("BRK.B", "0.5")
     assert (row.ticker, row.side, row.limit_price) == ("BRK-B", "sell", None)
 
 
 def test_a_round_quantity_is_not_written_with_an_exponent(broker, place) -> None:
-    place("d", "ORCL", "buy", Decimal("1E+2"), "market")
+    place(DECISION, "ORCL", "buy", Decimal("1E+2"), "market")
     assert broker.orders[0]["qty"] == "100"
 
 
 def test_the_number_comes_from_the_decision_alone() -> None:
-    assert client_order_id("a") == client_order_id("a") != client_order_id("b")
-    assert len(client_order_id("a" * 500)) <= 48
+    other = uuid.uuid4()
+    assert client_order_id(DECISION) == f"fathom-{DECISION}" != client_order_id(other)
+    assert len(client_order_id(other)) <= 48
 
 
 def test_the_same_decision_again_asks_and_sends_nothing(broker, place, session_factory) -> None:
     first, second = place(), place()
-    assert (first.id, broker.calls) == (second.id, ["POST", "GET"])
+    assert (first.id, broker.calls) == (second.id, ["GET", "POST", "GET"])
     broker.orders[0] |= {"status": "filled", "filled_qty": "3", "filled_avg_price": "10.4"}
     third = place()
     assert (third.status, third.filled_quantity) == ("filled", 3)
     assert third.filled_average_price == Decimal("10.4")
-    assert statuses(session_factory) == ["intended", "accepted", "filled"]
+    assert statuses(session_factory) == ["intended", "sending", "accepted", "filled"]
     assert len(broker.orders) == 1
 
 
-# Trouble
+# No clear answer
 
 
 def test_a_lost_answer_is_looked_up(broker, place, session_factory) -> None:
-    broker.trouble = ["answer lost"]
+    broker.post = ["answer lost"]
     assert place().status == "accepted"
-    assert broker.calls == ["POST", "GET"]
-    assert statuses(session_factory) == ["intended", "accepted"]
+    assert broker.calls == ["GET", "POST", "GET"]
+    assert statuses(session_factory) == ["intended", "sending", "accepted"]
 
 
-def test_an_order_that_never_arrived_is_unknown_and_can_be_sent_again(
-    broker, place, session_factory
+def test_an_order_that_never_arrived_is_sent_again_only_after_the_wait(
+    broker, place, session_factory, clock
 ) -> None:
-    broker.trouble = ["lost"]
-    with pytest.raises(OrderUnclear):
-        place()
-    # Not sent again by itself: it could still be on its way.
-    assert (broker.calls, broker.orders) == (["POST", "GET"], [])
-    assert statuses(session_factory) == ["intended", "unknown"]
+    broker.post = ["lost"]
+    for ahead in (timedelta(0), timedelta(0), WAIT_BEFORE_SENDING_AGAIN - 5 * SECOND):
+        clock.ahead = ahead
+        with pytest.raises(OrderUnclear):
+            place()
+    assert (broker.calls.count("POST"), broker.orders) == (1, [])
+    assert statuses(session_factory) == ["intended", "sending", "unknown"]
+    clock.ahead = WAIT_BEFORE_SENDING_AGAIN
     assert place().status == "accepted"
     assert [order["client_order_id"] for order in broker.orders] == [OUR_ID]
-    assert statuses(session_factory) == ["intended", "unknown", "accepted"]
 
 
-def test_nothing_is_sent_while_the_check_fails(broker, place, session_factory) -> None:
-    broker.trouble = ["answer lost", *["lost"] * 4]
+def test_the_wait_starts_anew_with_every_try(broker, place, clock) -> None:
+    broker.post = ["lost", "lost"]
+    for minutes, posts in [(0, 1), (10, 2), (15, 2), (19, 2)]:
+        clock.ahead = timedelta(minutes=minutes, seconds=1)
+        with pytest.raises(OrderUnclear):
+            place()
+        assert broker.calls.count("POST") == posts
+    clock.ahead = timedelta(minutes=21)
+    assert place().status == "accepted"
+
+
+def test_a_clock_that_went_back_sends_nothing(broker, place, clock) -> None:
+    broker.post = ["lost"]
     with pytest.raises(OrderUnclear):
         place()
+    clock.ahead = -timedelta(days=1)
+    with pytest.raises(OrderUnclear):
+        place()
+    assert broker.calls.count("POST") == 1
+
+
+def test_an_order_that_lands_after_the_retry_looked_is_still_the_only_one(
+    broker, place, clock
+) -> None:
+    """The first request is still on its way while the second run asks. This broker would take a
+    second order with the same number."""
+    broker.post = ["late"]
+    with pytest.raises(OrderUnclear):
+        place()
+    clock.ahead = timedelta(minutes=2)
+    with pytest.raises(OrderUnclear, match="not sent again"):
+        place()
+    broker.land()
+    clock.ahead = timedelta(minutes=30)
+    assert place().status == "accepted"
+    assert (broker.calls.count("POST"), len(broker.orders)) == (1, 1)
+
+
+def test_nothing_is_sent_while_the_check_fails(broker, place, clock) -> None:
+    broker.get = ["lost"] * 4
+    with pytest.raises(OrderUnclear, match="not sent"):
+        place()
+    assert broker.calls.count("POST") == 0
+    broker.post, broker.get = ["answer lost"], [None, *["lost"] * 4]
+    with pytest.raises(OrderUnclear):
+        place()
+    clock.ahead = WAIT_BEFORE_SENDING_AGAIN
     for trouble in (["lost"] * 4, [(200, {"message": "sorry"})]):
-        broker.trouble = trouble
+        broker.get = trouble
         with pytest.raises(OrderUnclear, match="not sent"):
             place()
-    assert broker.calls.count("POST") == 1
     assert place().status == "accepted"
     assert (broker.calls.count("POST"), len(broker.orders)) == (1, 1)
 
@@ -212,55 +299,134 @@ def test_nothing_is_sent_while_the_check_fails(broker, place, session_factory) -
 @pytest.mark.parametrize("answer", [(200, {}), (200, []), (200, {"id": "x"}), (500, {}), (429, {})])
 def test_an_unreadable_answer_may_still_mean_an_order(broker, place, answer) -> None:
     """The order isn't there now, but nobody can say that it won't be."""
-    broker.trouble = [answer]
+    broker.post = [answer]
     with pytest.raises(OrderUnclear):
         place()
 
 
-def test_a_refused_order_stays_refused(broker, place, session_factory) -> None:
-    broker.trouble = [(403, {"message": "insufficient buying power"})]
-    with pytest.raises(OrderRefused, match="insufficient buying power"):
+def test_what_both_answers_said_is_stored(broker, place, session_factory) -> None:
+    broker.post = [(500, {})]
+    with pytest.raises(OrderUnclear):
         place()
-    with pytest.raises(OrderRefused, match="insufficient buying power"):
+    with session_factory() as session:
+        detail = session.scalar(select(PaperOrder.detail).where(PaperOrder.status == "unknown"))
+    assert "HTTP 500" in detail and "HTTP 404" in detail
+
+
+@pytest.mark.parametrize("failing", ["the fetch", "the answer"])
+def test_a_database_that_fails_after_sending_leaves_it_unclear(
+    broker, place, session_factory, migrated_engine, failing
+) -> None:
+    commits = {"the fetch": 1, "the answer": 2}[failing]
+
+    def fail(*_) -> None:
+        nonlocal commits
+        if "POST" in broker.calls:
+            commits -= 1
+            if commits == 0:
+                raise OperationalError("COMMIT", {}, Exception("connection lost"))
+
+    event.listen(migrated_engine, "commit", fail)
+    try:
+        with pytest.raises(OrderUnclear, match="database"):
+            place()
+    finally:
+        event.remove(migrated_engine, "commit", fail)
+    assert place().status == "accepted"
+    assert len(broker.orders) == 1
+
+
+def test_a_database_that_fails_before_sending_is_a_plain_error(broker, place, monkeypatch) -> None:
+    def fail(*_):
+        raise OperationalError("SELECT", {}, Exception("connection lost"))
+
+    monkeypatch.setattr(PaperOrders, "_intend", fail)
+    with pytest.raises(OperationalError):
         place()
+    assert broker.calls == []
+
+
+# Refused
+
+
+def test_a_refused_first_try_is_final(broker, place, session_factory, clock) -> None:
+    broker.post = [(403, {"message": "insufficient buying power"})]
+    for ahead in (timedelta(0), timedelta(days=1)):
+        clock.ahead = ahead
+        with pytest.raises(OrderRefused, match="insufficient buying power"):
+            place()
     assert (broker.calls.count("POST"), broker.orders) == (1, [])
-    assert statuses(session_factory) == ["intended", "refused"]
+    assert statuses(session_factory) == ["intended", "sending", "refused"]
 
 
-def test_a_number_already_taken_is_not_a_refusal(place, monkeypatch, sleeps) -> None:
-    """The first try arrives so late that the lookup misses it. The second is refused as a repeat,
-    which means that the order is there."""
-    broker = StrictBroker()
-    monkeypatch.setattr(requests, "request", broker.request)
-    broker.trouble = ["answer lost", (404, {})]
+@pytest.mark.parametrize(
+    "refusal",
+    [(403, {"message": "insufficient buying power"}), (422, {"message": "id must be unique"})],
+    ids=["no-money", "number-taken"],
+)
+def test_a_refused_second_try_can_mean_that_the_first_arrived(
+    broker, place, session_factory, clock, refusal
+) -> None:
+    """The first order arrives late and ties up the cash, or the number. The lookup lags behind."""
+    broker.post = ["late", refusal]
     with pytest.raises(OrderUnclear):
         place()
-    broker.trouble = [(404, {})]
+    clock.ahead = WAIT_BEFORE_SENDING_AGAIN
+    real, broker.find = broker.find, lambda params: reply(404, {})
+    with pytest.raises(OrderUnclear, match=refusal[1]["message"]):
+        place()
+    with pytest.raises(OrderUnclear):
+        place()
+    assert "refused" not in statuses(session_factory)
+    broker.land()
+    broker.find = real
     assert place().status == "accepted"
     assert (broker.calls.count("POST"), len(broker.orders)) == (2, 1)
 
 
-def test_a_number_already_taken_is_unclear_while_the_order_cannot_be_found(
-    place, monkeypatch, sleeps, session_factory
+def test_a_refused_second_try_is_final_after_another_wait(
+    broker, place, session_factory, clock
 ) -> None:
-    broker = StrictBroker()
-    monkeypatch.setattr(requests, "request", broker.request)
-    # The answer is lost. Later the number is taken, and the lookups still don't find the order.
-    broker.trouble = ["answer lost", (404, {})]
+    broker.post = ["lost", (403, {"message": "insufficient buying power"})]
     with pytest.raises(OrderUnclear):
         place()
-    broker.trouble = [(404, {}), None, (404, {})]
-    with pytest.raises(OrderUnclear, match="must be unique"):
+    clock.ahead = WAIT_BEFORE_SENDING_AGAIN
+    with pytest.raises(OrderUnclear):
         place()
-    assert place().status == "accepted"
-    assert "refused" not in statuses(session_factory)
-    assert len(broker.orders) == 1
+    clock.ahead += WAIT_BEFORE_SENDING_AGAIN
+    for _ in range(2):
+        with pytest.raises(OrderRefused, match="insufficient buying power"):
+            place()
+    assert (broker.calls.count("POST"), broker.orders) == (2, [])
+    assert statuses(session_factory)[-2:] == ["refusal not confirmed", "refused"]
 
 
-def test_an_order_that_vanished_is_not_sent_again(broker, place) -> None:
+# Another order
+
+
+def test_an_order_that_exists_before_ours_was_sent_is_never_adopted(
+    broker, place, session_factory
+) -> None:
+    """The database was restored from a copy, or built anew. The order there looks exactly like
+    ours, but this database never sent one."""
+    body = {"symbol": "ORCL", "side": "buy", "qty": "3", "type": "limit", "limit_price": "10.50"}
+    broker.take({**body, "client_order_id": OUR_ID, "time_in_force": "day"})
+    for _ in range(2):
+        with pytest.raises(OrderConflict, match="never sent"):
+            place()
+    assert (broker.calls, len(broker.orders)) == (["GET", "GET"], 1)
+    assert statuses(session_factory) == ["intended", "conflict"]
+    broker.orders.clear()
+    with pytest.raises(OrderConflict):
+        place()
+    assert "POST" not in broker.calls
+
+
+def test_an_order_that_vanished_is_not_sent_again(broker, place, clock) -> None:
     """For example because the paper account was reset."""
     place()
     broker.orders.clear()
+    clock.ahead = timedelta(days=1)
     with pytest.raises(OrderConflict, match="accepted"):
         place()
     assert broker.orders == []
@@ -269,25 +435,25 @@ def test_an_order_that_vanished_is_not_sent_again(broker, place) -> None:
 @pytest.mark.parametrize(
     "changed",
     [
-        ("decision-1", "JPM", "buy", 3, "limit", Decimal("10.50")),
-        ("decision-1", "ORCL", "sell", 3, "limit", Decimal("10.50")),
-        ("decision-1", "ORCL", "buy", 4, "limit", Decimal("10.50")),
-        ("decision-1", "ORCL", "buy", 3, "limit", Decimal("10.51")),
-        ("decision-1", "ORCL", "buy", 3, "market"),
+        (DECISION, "JPM", "buy", 3, "limit", Decimal("10.50")),
+        (DECISION, "ORCL", "sell", 3, "limit", Decimal("10.50")),
+        (DECISION, "ORCL", "buy", 4, "limit", Decimal("10.50")),
+        (DECISION, "ORCL", "buy", 3, "limit", Decimal("10.51")),
+        (DECISION, "ORCL", "buy", 3, "market"),
     ],
 )
 def test_one_decision_cannot_have_two_orders(broker, place, changed) -> None:
     place()
+    calls = list(broker.calls)
     with pytest.raises(OrderConflict):
         place(*changed)
-    assert broker.calls == ["POST"]
+    assert broker.calls == calls
 
 
 @pytest.mark.parametrize("name", ["symbol", "side", "qty", "type", "limit_price"])
 def test_another_order_under_our_number_is_noticed(broker, place, session_factory, name) -> None:
-    """For example after a new database began to count its decisions from 1 again."""
     other = {"symbol": "JPM", "side": "sell", "qty": "4", "type": "market", "limit_price": "9"}
-    broker.trouble = ["lost"]
+    broker.post = ["lost"]
     with pytest.raises(OrderUnclear):
         place()
     ours = {"symbol": "ORCL", "side": "buy", "qty": "3", "type": "limit", "limit_price": "10.5"}
@@ -300,7 +466,7 @@ def test_another_order_under_our_number_is_noticed(broker, place, session_factor
     with pytest.raises(OrderConflict):
         place()
     assert broker.calls.count("POST") == 1
-    assert statuses(session_factory) == ["intended", "unknown", "conflict"]
+    assert statuses(session_factory) == ["intended", "sending", "unknown", "conflict"]
 
 
 # Killed
@@ -322,16 +488,18 @@ class Killer:
             raise Killed
 
 
-@pytest.mark.parametrize("trouble", [[], ["answer lost"], ["lost"]], ids=str)
+@pytest.mark.parametrize("trouble", [[], ["answer lost"], ["lost"], ["late"]], ids=str)
 def test_a_run_killed_at_any_step_never_leads_to_two_orders(
-    broker, place, session_factory, migrated_engine, trouble
+    broker, place, migrated_engine, clock, trouble
 ) -> None:
     real, step, killed = broker.request, 0, 0
     while True:
         step += 1
-        order = (f"decision-{trouble}-{step}", *ORDER[1:])
+        order = (uuid.uuid4(), *ORDER[1:])
         broker.orders.clear()
-        broker.trouble = list(trouble)
+        broker.calls.clear()
+        broker.post = list(trouble)
+        clock.ahead = timedelta(0)
         killer = Killer(step)
 
         def request(*args, killer=killer, **kwargs):
@@ -353,18 +521,50 @@ def test_a_run_killed_at_any_step_never_leads_to_two_orders(
         finally:
             event.remove(migrated_engine, "commit", killer)
             requests.request = real
-        # Whatever was left behind, the next two runs bring it to one order, not two.
-        broker.trouble = []
+        broker.post = []
+        sent_before = broker.calls.count("POST")
+        # At once: whatever was left behind, nothing is sent if the killed run may have sent.
+        try:
+            place(*order)
+        except OrderUnclear:
+            pass
+        assert broker.calls.count("POST") <= 1, f"killed at step {step}"
+        assert sent_before == 0 or broker.calls.count("POST") == sent_before
+        broker.land()
+        clock.ahead = 2 * WAIT_BEFORE_SENDING_AGAIN
         assert [place(*order).status for _ in range(2)] == ["accepted", "accepted"], step
         assert len(broker.orders) == 1, f"killed at step {step}"
         if survived:
             break
         killed += 1
-    # Two for the request and one for each commit: intended, the fetch, the answer, the lock.
-    assert killed >= 6
+    # Four for the two requests, and one for each commit: intended, the lookup, sending, the fetch,
+    # the answer, the lock.
+    assert killed >= 10
 
 
-def test_two_runs_at_once_send_one_order(broker, place, session_factory) -> None:
+def test_the_wait_starts_anew_after_a_second_kill(broker, place, session_factory, clock) -> None:
+    """Both tries die before any answer, so the last row is "sending" twice in a row."""
+    real = broker.request
+
+    def request(method, *args, **kwargs):
+        if method == "POST":
+            broker.calls.append(method)
+            raise Killed
+        return real(method, *args, **kwargs)
+
+    requests.request = request
+    for ahead in (timedelta(0), WAIT_BEFORE_SENDING_AGAIN):
+        clock.ahead = ahead
+        with pytest.raises(Killed):
+            place()
+    assert statuses(session_factory) == ["intended", "sending", "sending"]
+    clock.ahead += timedelta(minutes=5)
+    with pytest.raises(OrderUnclear, match="not sent again"):
+        place()
+    assert broker.calls.count("POST") == 2
+
+
+def test_two_runs_at_once_send_one_order(broker, place) -> None:
     """The second waits for the first, even with a broker that would take both."""
     in_the_middle, go_on = threading.Event(), threading.Event()
     real = broker.take
@@ -393,47 +593,64 @@ def test_two_runs_at_once_send_one_order(broker, place, session_factory) -> None
 
 
 @pytest.mark.parametrize(
+    "decision",
+    [
+        "decision-1",
+        1,
+        "",
+        None,
+        str(DECISION),
+        uuid.UUID(int=0),
+        uuid.uuid5(uuid.NAMESPACE_DNS, "1"),
+    ],
+    ids=str,
+)
+def test_only_a_random_uuid_is_a_decision_id(broker, place, decision) -> None:
+    """Anything counted or derived starts again with a new database, and finds an old order."""
+    with pytest.raises(ValueError, match="UUID"):
+        place(decision, *ORDER[1:])
+    assert broker.calls == []
+
+
+@pytest.mark.parametrize(
     "order",
     [
-        ("", "ORCL", "buy", 1, "market"),
-        (" ", "ORCL", "buy", 1, "market"),
-        (None, "ORCL", "buy", 1, "market"),
-        ("d", "", "buy", 1, "market"),
-        ("d", "orcl", "buy", 1, "market"),
-        ("d", "ORCL\n", "buy", 1, "market"),
-        ("d", "ORCL", "short", 1, "market"),
-        ("d", "ORCL", "BUY", 1, "market"),
-        ("d", "ORCL", "buy", 0, "market"),
-        ("d", "ORCL", "buy", -1, "market"),
-        ("d", "ORCL", "buy", Decimal("NaN"), "market"),
-        ("d", "ORCL", "buy", Decimal("Infinity"), "market"),
-        ("d", "ORCL", "buy", 0.5, "market"),
-        ("d", "ORCL", "buy", "1", "market"),
-        ("d", "ORCL", "buy", True, "market"),
-        ("d", "ORCL", "buy", Decimal("0.0000000001"), "market"),
-        ("d", "ORCL", "buy", 10**9, "market"),
-        ("d", "ORCL", "buy", 1, "stop", Decimal(1)),
-        ("d", "ORCL", "buy", 1, "limit"),
-        ("d", "ORCL", "buy", 1, "market", Decimal(1)),
-        ("d", "ORCL", "buy", 1, "limit", Decimal(0)),
-        ("d", "ORCL", "buy", 1, "limit", Decimal(-1)),
-        ("d", "ORCL", "buy", 1, "limit", Decimal("NaN")),
-        ("d", "ORCL", "buy", 1, "limit", 10.5),
-        ("d", "ORCL", "buy", 1, "limit", Decimal("10.505")),
-        ("d", "ORCL", "buy", 1, "limit", Decimal("0.12345")),
+        ("", "buy", 1, "market"),
+        ("orcl", "buy", 1, "market"),
+        ("ORCL\n", "buy", 1, "market"),
+        ("ORCL", "short", 1, "market"),
+        ("ORCL", "BUY", 1, "market"),
+        ("ORCL", "buy", 0, "market"),
+        ("ORCL", "buy", -1, "market"),
+        ("ORCL", "buy", Decimal("NaN"), "market"),
+        ("ORCL", "buy", Decimal("Infinity"), "market"),
+        ("ORCL", "buy", 0.5, "market"),
+        ("ORCL", "buy", "1", "market"),
+        ("ORCL", "buy", True, "market"),
+        ("ORCL", "buy", Decimal("0.0000000001"), "market"),
+        ("ORCL", "buy", 10**9, "market"),
+        ("ORCL", "buy", 1, "stop", Decimal(1)),
+        ("ORCL", "buy", 1, "limit"),
+        ("ORCL", "buy", 1, "market", Decimal(1)),
+        ("ORCL", "buy", 1, "limit", Decimal(0)),
+        ("ORCL", "buy", 1, "limit", Decimal(-1)),
+        ("ORCL", "buy", 1, "limit", Decimal("NaN")),
+        ("ORCL", "buy", 1, "limit", 10.5),
+        ("ORCL", "buy", 1, "limit", Decimal("10.505")),
+        ("ORCL", "buy", 1, "limit", Decimal("0.12345")),
     ],
     ids=str,
 )
 def test_an_order_that_makes_no_sense_is_refused(broker, place, session_factory, order) -> None:
     with pytest.raises(ValueError):
-        place(*order)
+        place(DECISION, *order)
     assert broker.calls == []
     with session_factory() as session:
         assert session.scalar(select(func.count()).select_from(PaperOrder)) == 0
 
 
 def test_a_price_below_one_dollar_may_have_four_decimals(broker, place) -> None:
-    place("d", "ORCL", "buy", 1, "limit", Decimal("0.1234"))
+    place(DECISION, "ORCL", "buy", 1, "limit", Decimal("0.1234"))
     assert broker.orders[0]["limit_price"] == "0.1234"
 
 

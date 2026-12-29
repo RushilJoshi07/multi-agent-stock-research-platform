@@ -18,6 +18,8 @@ from data_sources.client import Answer, SourceUnavailable
 from data_sources.formats import Outcome, Source
 from data_sources.models import PositionSnapshot
 
+# Seen in a real answer: only [], for an account that owns nothing. NOT CONFIRMED: the fields of a
+# position, which come from Alpaca's documentation.
 POSITIONS = "/v2/positions"
 LONGEST_TICKER = 16
 
@@ -25,7 +27,9 @@ LONGEST_TICKER = 16
 @dataclass(frozen=True)
 class Holdings:
     fetched_at: datetime  # when Alpaca said so. Trades since then are not in it.
+    age: timedelta  # at the reader's moment
     positions: tuple[PositionSnapshot, ...]
+    notes: tuple[str, ...] = ()
 
 
 def fetch_positions(session_factory: sessionmaker[Session], client: PaperClient) -> int:
@@ -61,16 +65,26 @@ def store_positions(answer: Answer, session_factory: sessionmaker[Session]) -> i
     return len(rows)
 
 
-def holdings(reader: LiveReader | BacktestReader) -> Holdings:
+def holdings(reader: LiveReader | BacktestReader, *, max_age: timedelta) -> Holdings:
     """What was known at the reader's moment, from the last answer before it. Raises
-    SourceUnavailable if there was none, or if its positions weren't stored yet."""
+    SourceUnavailable if there was none, if it is older than `max_age`, or if its positions weren't
+    stored yet."""
     fetch = reader.session.scalar(
         latest_fetch(reader.at, Source.ALPACA, POSITIONS, Outcome.OK, Outcome.EMPTY)
     )
     if fetch is None:
         raise SourceUnavailable(Source.ALPACA, f"no answer about positions before {reader.at}")
+    age = reader.at - fetch.fetched_at
+    if age > max_age:
+        raise SourceUnavailable(
+            Source.ALPACA, f"the last answer about positions is {age} old, older than {max_age}"
+        )
+    notes = ()
+    last = reader.session.scalar(latest_fetch(reader.at, Source.ALPACA, POSITIONS))
+    if last.id != fetch.id:
+        notes = (f"a later question failed, at {last.fetched_at}: {last.error}",)
     if fetch.outcome == Outcome.EMPTY:
-        return Holdings(fetch.fetched_at, ())
+        return Holdings(fetch.fetched_at, age, (), notes)
 
     position = reader.rows(PositionSnapshot)
     visible = reader.session.scalars(
@@ -86,7 +100,7 @@ def holdings(reader: LiveReader | BacktestReader) -> Holdings:
         raise SourceUnavailable(
             Source.ALPACA, f"the positions fetched at {fetch.fetched_at} were not stored yet"
         )
-    return Holdings(fetch.fetched_at, tuple(visible))
+    return Holdings(fetch.fetched_at, age, tuple(visible), notes)
 
 
 def _checked_list(data: Any) -> list[dict[str, Any]]:

@@ -4,7 +4,7 @@ Only the empty list was seen in a real answer. The shape of a position comes fro
 documentation (Get All Open Positions). The numbers are made up.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, update
@@ -17,7 +17,7 @@ from data_sources.client import SourceUnavailable
 from data_sources.models import PositionSnapshot, SourceFetch
 
 READERS = pytest.mark.parametrize("reader", [LiveReader, BacktestReader])
-SECOND = timedelta(seconds=1)
+SECOND, HOUR = timedelta(seconds=1), timedelta(hours=1)
 
 
 def position(symbol: str = "ORCL", **changes) -> dict:
@@ -69,10 +69,10 @@ def fetch(web, client, session_factory):
     return fetch
 
 
-def owned(session_factory, at, reader=LiveReader) -> dict | str:
+def owned(session_factory, at, reader=LiveReader, max_age=HOUR) -> dict | str:
     with session_factory() as session:
         try:
-            found = holdings(reader(session, at))
+            found = holdings(reader(session, at), max_age=max_age)
         except SourceUnavailable:
             return "no answer"
         return {row.ticker: row.quantity for row in found.positions}
@@ -159,6 +159,41 @@ def test_an_unreadable_answer_is_no_answer_and_stores_nothing(
 def test_a_short_position_is_below_zero(fetch, session_factory, quantity) -> None:
     moment = fetch([position(side="short", qty=quantity)])
     assert owned(session_factory, moment) == {"ORCL": -3}
+
+
+@READERS
+def test_an_answer_says_how_old_it_is_and_expires(fetch, session_factory, reader) -> None:
+    fetch([position()])
+    with session_factory() as session:
+        fetched_at = session.scalar(select(SourceFetch.fetched_at))
+        at = fetched_at + 10 * SECOND
+        found = holdings(reader(session, at), max_age=10 * SECOND)
+        assert (found.fetched_at, found.age, found.notes) == (fetched_at, 10 * SECOND, ())
+        with pytest.raises(SourceUnavailable, match="older"):
+            holdings(reader(session, at), max_age=9 * SECOND)
+
+
+def test_nothing_owned_expires_too(fetch, session_factory) -> None:
+    moment = fetch([])
+    assert owned(session_factory, moment + HOUR, max_age=2 * HOUR) == {}
+    assert owned(session_factory, moment + HOUR + SECOND) == "no answer"
+
+
+def test_the_caller_has_to_say_how_old_is_too_old(session_factory) -> None:
+    with session_factory() as session, pytest.raises(TypeError, match="max_age"):
+        holdings(LiveReader(session, datetime.now(UTC)))
+
+
+def test_a_later_question_that_failed_is_mentioned(fetch, session_factory, sleeps) -> None:
+    before = fetch([position()])
+    failed = fetch((503, {}))
+    with session_factory() as session:
+        assert holdings(LiveReader(session, before), max_age=HOUR).notes == ()
+        [note] = holdings(LiveReader(session, failed), max_age=HOUR).notes
+    assert "HTTP 503" in note
+    after = fetch([position()])
+    with session_factory() as session:
+        assert holdings(LiveReader(session, after), max_age=HOUR).notes == ()
 
 
 def test_the_same_answer_stored_twice_adds_nothing(web, client, session_factory) -> None:

@@ -25,6 +25,10 @@ class AlpacaReader(SourceClient):
     """Reads from one of Alpaca's addresses with the keys from the settings."""
 
     def __init__(self, url: str, settings: Settings, session_factory: sessionmaker[Session]):
+        if url not in (DATA_URL, PAPER_URL):
+            raise ValueError("not an address of Alpaca's that Fathom may use")
+        if url == PAPER_URL:
+            check_paper(settings)
         headers = {
             "APCA-API-KEY-ID": settings.alpaca_api_key_id.get_secret_value(),
             "APCA-API-SECRET-KEY": settings.alpaca_api_secret_key.get_secret_value(),
@@ -43,10 +47,9 @@ class DataClient(AlpacaReader):
 
 
 class PaperClient(AlpacaReader):
-    """The paper account. It can't be made for any other address."""
+    """The paper account."""
 
     def __init__(self, settings: Settings, session_factory: sessionmaker[Session]):
-        check_paper(settings)
         super().__init__(PAPER_URL, settings, session_factory)
 
 
@@ -59,7 +62,8 @@ def check_paper(settings: Settings) -> None:
         raise NotPaper(f"ALPACA_TRADING_URL must be exactly {PAPER_URL}")
 
 
-# Fathom writes BRK-B, as Yahoo does. Alpaca writes BRK.B.
+# Fathom writes BRK-B, as Yahoo does. Alpaca writes BRK.B. NOT CONFIRMED on a real answer: the dot
+# comes from a post in Alpaca's forum about quotes.
 
 
 def to_alpaca(ticker: str) -> str:

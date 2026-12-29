@@ -6,14 +6,14 @@ A quote can look wrong and still be what the exchange said. It is stored as it c
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from core.market_calendar import AVAILABILITY_BUFFER, NEW_YORK, last_completed_session
+from core.market_calendar import NEW_YORK, is_session
 from data_sources.alpaca.connection import DataClient, number, to_alpaca
 from data_sources.client import Answer, SourceUnavailable
 from data_sources.formats import Source
@@ -21,7 +21,8 @@ from data_sources.models import Quote
 
 LATEST_QUOTES = "/v2/stocks/quotes/latest"
 FEED = "IEX"
-# Alpaca sends the year 1 where it has no time.
+OPENS = time(9, 30)  # in New York, on every trading day
+# The year 1 is how many programs write "no time". Not seen from Alpaca so far.
 OLDEST_POSSIBLE = datetime(2000, 1, 1, tzinfo=UTC)
 
 
@@ -86,13 +87,12 @@ def store_quotes(
 def notes(quote: Quote, at: datetime) -> tuple[str, ...]:
     """What a reader at `at` has to know before using this quote."""
     found = []
-    # A session counts here from its close on. The calendar's own rule waits for daily bars.
-    last_session = last_completed_session(at + AVAILABILITY_BUFFER)
     quoted_at = quote.available_at.astimezone(NEW_YORK)
-    if quoted_at.date() < last_session:
+    opened = _last_opening_day(at)
+    if quoted_at.date() < opened:
         found.append(
             f"old: the quote is from {quoted_at:%Y-%m-%d %H:%M} New York time, "
-            f"before the last session ({last_session})"
+            f"and the exchange has opened since ({opened})"
         )
     if quote.bid_price is None:
         found.append("nobody was buying")
@@ -101,6 +101,15 @@ def notes(quote: Quote, at: datetime) -> tuple[str, ...]:
     if None not in (quote.bid_price, quote.ask_price) and quote.bid_price > quote.ask_price:
         found.append("crossed: the buying price is above the selling price")
     return tuple(found)
+
+
+def _last_opening_day(at: datetime) -> date:
+    """The last day on which the exchange had opened by `at`."""
+    now = at.astimezone(NEW_YORK)
+    day = now.date() if now.time() >= OPENS else now.date() - timedelta(days=1)
+    while not is_session(day):
+        day -= timedelta(days=1)
+    return day
 
 
 def _read(given: Any) -> dict[str, Any]:
@@ -121,7 +130,7 @@ def _side(price: Any, size: Any) -> tuple[Decimal | None, int | None]:
     price = number(price)
     if price < 0:
         raise ValueError(f"a price below zero: {price}")
-    if price == 0:  # Alpaca's way of saying that nobody is there
+    if price == 0:  # taken to mean that nobody is there; not seen in a real answer yet
         return None, None
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         raise ValueError(f"not a size: {size!r}")

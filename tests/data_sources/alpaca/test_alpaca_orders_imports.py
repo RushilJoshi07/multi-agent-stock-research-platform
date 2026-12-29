@@ -1,7 +1,9 @@
 """Sacred Gate 3: no agent code can reach the module that sends orders, not even through another.
 
-Reads the imports of every file under src/ without running any. It can't prove that nobody hides an
-import on purpose; it catches every ordinary way, and refuses an import whose name is computed.
+Reads every file under src/ without running any, and looks for three ways to an order: importing the
+module, using its classes, and going around it with the shared client or a web library. It can't
+prove that nobody hides one on purpose, for example with getattr and a computed name. It catches the
+ordinary ways, and refuses an import whose name is computed.
 """
 
 import ast
@@ -15,6 +17,14 @@ ORDERS = "data_sources.alpaca.orders"
 # The modules that may import it. The portfolio manager (Phase 4) will be the first.
 ALLOWED: set[str] = set()
 COMPUTED = "<a name that is computed>"
+ORDER_CLASSES = {"PaperOrders", "_OrderClient"}
+CLIENT = "data_sources.client"
+WEB_LIBRARIES = {
+    *("requests", "httpx", "urllib.request", "http.client", "curl_cffi", "urllib3", "aiohttp"),
+}
+# The only two modules that talk to the web themselves. Everything else goes through SourceClient,
+# or through yfinance.
+MAY_USE_THE_WEB = {CLIENT, "data_pipeline.universe_snapshot"}
 
 
 def modules(src: Path) -> dict[str, Path]:
@@ -34,6 +44,28 @@ def absolute(name: str, level: int, module: str, is_package: bool) -> str:
     return name.removeprefix("src.")
 
 
+def local_names(tree: ast.AST, module: str, is_package: bool) -> dict[str, str]:
+    """What each imported name stands for: {"a": "data_sources.alpaca"}."""
+    bound = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            bound |= {a.asname: a.name for a in node.names if a.asname}
+        elif isinstance(node, ast.ImportFrom):
+            base = absolute(node.module or "", node.level, module, is_package)
+            bound |= {a.asname or a.name: f"{base}.{a.name}" for a in node.names}
+    return bound
+
+
+def dotted(node: ast.AST, bound: dict[str, str]) -> str:
+    """`a.orders.x` written out. Empty for anything that isn't a plain chain of names."""
+    if isinstance(node, ast.Name):
+        return bound.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        before = dotted(node.value, bound)
+        return before and f"{before}.{node.attr}"
+    return ""
+
+
 def imports(module: str, path: Path, known: set[str]) -> set[str]:
     is_package = path.name == "__init__.py"
     tree = ast.parse(path.read_text())
@@ -42,7 +74,10 @@ def imports(module: str, path: Path, known: set[str]) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module in ("importlib", "builtins"):
             importers |= {a.asname for a in node.names if a.name in importers and a.asname}
+    bound = local_names(tree, module, is_package)
     for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            named |= {dotted(node, bound).removeprefix("src.")}
         if isinstance(node, ast.Import):
             named |= {absolute(a.name, 0, module, is_package) for a in node.names}
         elif isinstance(node, ast.ImportFrom):
@@ -68,8 +103,49 @@ def imports(module: str, path: Path, known: set[str]) -> set[str]:
             named.add(ORDERS)
     # Importing a.b.c also runs a and a.b.
     return {
-        ".".join(name.split(".")[:end]) for name in named for end in range(1, name.count(".") + 2)
+        ".".join(name.split(".")[:end])
+        for name in named - {""}
+        for end in range(1, name.count(".") + 2)
     }
+
+
+def words(path: Path) -> set[str]:
+    """Every name, attribute and whole text in a file. Texts, because of getattr(x, "send"). Its own
+    definitions don't count."""
+    found = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Name):
+            found.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            found.add(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found.add(node.value)
+        elif isinstance(node, ast.alias):
+            found.add(node.name.split(".")[-1])
+    return found
+
+
+def going_around(src: Path, allowed: set[str]) -> dict[str, set[str]]:
+    """Every module that uses something it must not: {module: what}."""
+    known = modules(src)
+    found = {}
+    for name, path in known.items():
+        used, imported = words(path), imports(name, path, set(known))
+        problems = set()
+        if name not in allowed | {ORDERS}:
+            problems |= used & ORDER_CLASSES
+        if name != ORDERS:
+            problems |= used & {"send"}
+        if name != CLIENT:
+            problems |= used & {"_ask"}
+        if name not in MAY_USE_THE_WEB:
+            # Also `from data_sources.client import requests`.
+            problems |= {
+                web for web in WEB_LIBRARIES if any(f".{i}".endswith(f".{web}") for i in imported)
+            }
+        if problems:
+            found[name] = problems
+    return found
 
 
 def reaching_orders(src: Path, allowed: set[str]) -> dict[str, list[str]]:
@@ -96,15 +172,18 @@ def test_nothing_in_src_can_reach_the_orders_module() -> None:
     assert reaching_orders(SRC, ALLOWED) == {}
 
 
-def test_only_the_orders_module_sends() -> None:
-    """The other way to an order would be the shared client."""
-    senders = {
-        name
-        for name, path in modules(SRC).items()
-        for node in ast.walk(ast.parse(path.read_text()))
-        if isinstance(node, ast.Attribute) and node.attr == "send"
-    }
-    assert senders == {ORDERS}
+def test_nothing_in_src_goes_around_the_orders_module() -> None:
+    assert going_around(SRC, ALLOWED) == {}
+
+
+def test_the_lists_name_modules_that_exist_and_need_it() -> None:
+    known = modules(SRC)
+    for name in MAY_USE_THE_WEB:
+        assert imports(name, known[name], set(known)) & WEB_LIBRARIES, name
+    assert ORDER_CLASSES <= words(known[ORDERS]) | {"PaperOrders"}
+    assert "_ask" in words(known[CLIENT])
+    text = known[ORDERS].read_text()
+    assert all(f"class {name}" in text for name in ORDER_CLASSES)
 
 
 @pytest.fixture
@@ -144,6 +223,11 @@ def made_up(tmp_path: Path):
         "import importlib\nimportlib.import_module('data_sources.alpaca.' + 'orders')",
         "__import__('data_sources.alpaca.orders')",
         "import runpy\nrunpy.run_module('data_sources.alpaca.orders')",
+        "from data_sources import alpaca\nalpaca.orders.x",
+        "from data_sources import alpaca as a\na.orders.x",
+        "import data_sources.alpaca\ndata_sources.alpaca.orders.x",
+        "import data_sources as d\nd.alpaca.orders",
+        "import src.data_sources.alpaca as a\na.orders",
     ],
 )
 def test_an_agent_that_imports_it_is_found(made_up, code: str) -> None:
@@ -174,3 +258,50 @@ def test_a_harmless_agent_is_not_accused(made_up) -> None:
         agents__trader="import json\nfrom data_sources.alpaca import quotes\n'orders are fun'"
     )
     assert reaching_orders(src, set()) == {}
+
+
+@pytest.mark.parametrize(
+    ("code", "problem"),
+    [
+        ("from somewhere import PaperOrders", "PaperOrders"),
+        ("from somewhere import PaperOrders as P", "PaperOrders"),
+        ("def act(tools):\n    tools.PaperOrders()", "PaperOrders"),
+        ("def act(tools):\n    getattr(tools, 'PaperOrders')", "PaperOrders"),
+        ("def act(tools):\n    tools._OrderClient()", "_OrderClient"),
+        ("def act(client):\n    client.send('/v2/orders', {})", "send"),
+        ("def act(client):\n    getattr(client, 'send')('/v2/orders', {})", "send"),
+        ("def act(client):\n    client._ask('POST', '/v2/orders', {})", "_ask"),
+        ("def act(client):\n    getattr(client, '_ask')", "_ask"),
+        ("import requests", "requests"),
+        ("from requests import post", "requests"),
+        ("import requests.sessions as s", "requests"),
+        ("import httpx", "httpx"),
+        ("import urllib.request", "urllib.request"),
+        ("from urllib import request", "urllib.request"),
+        ("from urllib.request import urlopen", "urllib.request"),
+        ("import urllib\nurllib.request.urlopen", "urllib.request"),
+        ("import http.client", "http.client"),
+        ("from http import client", "http.client"),
+        ("from curl_cffi import requests as r", "curl_cffi"),
+        ("import importlib\nimportlib.import_module('requests')", "requests"),
+        ("from data_sources.client import requests", "requests"),
+        ("from data_sources import client\nclient.requests.post", "requests"),
+    ],
+)
+def test_an_agent_that_goes_around_it_is_found(made_up, code: str, problem: str) -> None:
+    found = going_around(made_up(agents__trader=code), set())
+    assert list(found) == ["agents.trader"]
+    assert problem in found["agents.trader"]
+
+
+def test_a_module_on_the_list_may_use_the_orders_but_not_the_client(made_up) -> None:
+    src = made_up(agents__trader="x.PaperOrders\nx.send\nx._ask")
+    assert going_around(src, {"agents.trader"}) == {"agents.trader": {"send", "_ask"}}
+
+
+def test_a_harmless_agent_does_not_go_around(made_up) -> None:
+    src = made_up(
+        agents__trader="from urllib.parse import quote\nfrom data_sources.client import Answer\n"
+        "text = 'please send requests'"
+    )
+    assert going_around(src, set()) == {}

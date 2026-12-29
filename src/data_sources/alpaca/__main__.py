@@ -8,7 +8,7 @@ There is no command for orders.
 
 import argparse
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -55,8 +55,8 @@ def _quotes(tickers: list[str], settings: Settings, session_factory: sessionmake
 def _positions(settings: Settings, session_factory: sessionmaker[Session]) -> int:
     fetch_positions(session_factory, PaperClient(settings, session_factory))
     with session_factory() as session:
-        owned = holdings(LiveReader(session, datetime.now(tz=UTC)))
-    print(f"{len(owned.positions)} positions at {owned.fetched_at}")
+        owned = holdings(LiveReader(session, datetime.now(tz=UTC)), max_age=timedelta(minutes=1))
+    print(f"{len(owned.positions)} positions at {owned.fetched_at}", *owned.notes, sep="; ")
     for position in owned.positions:
         print(position.ticker, position.quantity, "bought at", position.average_entry_price)
     return 0

@@ -3,7 +3,7 @@
 import pytest
 from pydantic import SecretStr
 
-from data_sources.alpaca.connection import DataClient, NotPaper, PaperClient
+from data_sources.alpaca.connection import AlpacaReader, DataClient, NotPaper, PaperClient
 from data_sources.alpaca.orders import PaperOrders
 
 NEEDS_PAPER = pytest.mark.parametrize("make", [PaperClient, PaperOrders])
@@ -59,3 +59,23 @@ def test_a_reading_client_cannot_send(web, settings, session_factory, make) -> N
     with pytest.raises(PermissionError):
         make(settings, session_factory).send("/v2/orders", {})
     assert web.calls == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.alpaca.markets",
+        "https://paper-api.alpaca.markets.evil.example",
+        "https://data.alpaca.markets/",
+        "https://broker.example",
+    ],
+)
+def test_a_reader_accepts_only_the_two_known_addresses(settings, session_factory, url) -> None:
+    with pytest.raises(ValueError, match="address"):
+        AlpacaReader(url, settings, session_factory)
+
+
+def test_a_reader_for_the_paper_address_checks_the_settings_too(settings, session_factory) -> None:
+    changed = settings.model_copy(update={"alpaca_paper": "false"})
+    with pytest.raises(NotPaper):
+        AlpacaReader("https://paper-api.alpaca.markets", changed, session_factory)

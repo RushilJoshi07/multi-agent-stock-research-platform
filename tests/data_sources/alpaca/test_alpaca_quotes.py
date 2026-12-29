@@ -139,16 +139,18 @@ def test_a_crossed_quote_is_returned_as_it_came_with_a_note(ask) -> None:
 @pytest.mark.parametrize(
     ("quoted", "asked", "old"),
     [
-        # 28 December 2026 is a Monday. Hours in UTC; New York closes at 21:00.
-        pytest.param((25, 20), (28, 20), False, id="friday-quote-before-mondays-close"),
-        pytest.param((25, 20), (28, 21), True, id="friday-quote-from-mondays-close-on"),
+        # 28 December 2026 is a Monday. Hours in UTC; New York opens at 14:30 and closes at 21:00.
+        pytest.param((24, 17), (28, 14, 29), False, id="thursdays-quote-before-mondays-open"),
+        pytest.param((24, 17), (28, 14, 30), True, id="thursdays-quote-from-mondays-open-on"),
+        pytest.param((24, 17), (28, 20), True, id="thursdays-quote-on-monday-afternoon"),
+        pytest.param((24, 17), (26, 20), False, id="nothing-opened-on-the-weekend"),
         pytest.param((28, 20), (28, 23), False, id="mondays-quote-in-the-evening"),
-        pytest.param((28, 20), (29, 15), False, id="mondays-quote-on-tuesday-morning"),
+        pytest.param((28, 20), (29, 14), False, id="mondays-quote-early-on-tuesday"),
         # 01:00 UTC on the 29th is still the 28th in New York.
-        pytest.param((29, 1), (29, 22), True, id="the-day-is-new-yorks"),
+        pytest.param((29, 1), (29, 15), True, id="the-day-is-new-yorks"),
     ],
 )
-def test_a_quote_from_before_the_last_session_is_marked(quoted, asked, old) -> None:
+def test_a_quote_from_before_the_last_opening_is_marked(quoted, asked, old) -> None:
     given = Quote(
         available_at=datetime(2026, 12, *quoted, tzinfo=UTC), bid_price=Decimal(1), ask_price=2
     )
