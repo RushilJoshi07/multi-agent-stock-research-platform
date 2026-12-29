@@ -50,21 +50,23 @@ gate:
 # The nightly price job: new prices up to the last completed session, then splits and dividends.
 # Downloads from Yahoo (free). Safe to run by hand, any number of times. Needs `make up`.
 nightly:
+	@date
 	$(UV) run --frozen python -m data_pipeline.cli nightly
 
 NIGHTLY_LABEL := com.fathom.nightly-prices
 NIGHTLY_AGENT := $(HOME)/Library/LaunchAgents/$(NIGHTLY_LABEL).plist
+NIGHTLY_PLIST := sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@HOME@|$(HOME)|g' ops/launchd/$(NIGHTLY_LABEL).plist
 
 # Print the launchd job with this checkout's paths filled in. Changes nothing.
 nightly-plist:
-	@sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@HOME@|$(HOME)|g' ops/launchd/$(NIGHTLY_LABEL).plist
+	@$(NIGHTLY_PLIST)
 
 # Schedule it on this Mac, Monday to Saturday at 19:00. Only a person runs this, from the main
 # checkout and after the merge: the job runs whatever code is checked out here at 19:00.
-# To stop it later: launchctl bootout gui/<your user id>/com.fathom.nightly-prices
+# Already scheduled? The last line then fails. Stop the old one first, when it isn't running:
+# launchctl bootout gui/<your user id>/com.fathom.nightly-prices
 nightly-install:
+	$(NIGHTLY_PLIST) | plutil -lint -
 	mkdir -p "$(HOME)/Library/Logs/fathom" "$(HOME)/Library/LaunchAgents"
-	$(MAKE) -s nightly-plist > "$(NIGHTLY_AGENT)"
-	plutil -lint "$(NIGHTLY_AGENT)"
-	launchctl bootout gui/$$(id -u)/$(NIGHTLY_LABEL) 2>/dev/null || true
+	$(NIGHTLY_PLIST) > "$(NIGHTLY_AGENT)"
 	launchctl bootstrap gui/$$(id -u) "$(NIGHTLY_AGENT)"
