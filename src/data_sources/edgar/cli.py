@@ -3,7 +3,8 @@
   fetch     download and store the companies' filings, figures and margins
   coverage  how many of the companies have each figure in their newest report, from what is stored
 
-Uses DATABASE_URL. The exit code is 1 if a ticker is unknown or the SEC didn't answer.
+Uses DATABASE_URL. The exit code is 1 if a ticker is unknown, the
+SEC didn't answer, or an answer could not be stored.
 """
 
 import argparse
@@ -42,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     summary = fetch_financials(args.tickers, session_factory, client)
     print_fetched(summary)
-    return 1 if summary.not_covered or summary.unavailable else 0
+    return 1 if summary.not_covered or summary.unavailable or summary.failed else 0
 
 
 def print_fetched(summary: FetchSummary) -> None:
@@ -56,9 +57,14 @@ def print_fetched(summary: FetchSummary) -> None:
     for title, tickers in (
         ("Not covered", summary.not_covered),
         ("Unavailable", summary.unavailable),
+        ("Failed", summary.failed),
     ):
         for ticker, reason in tickers.items():
             print(f"{title}: {ticker}: {reason}")
+    print(
+        f"{len(summary.stored)} stored, {len(summary.not_covered)} not covered, "
+        f"{len(summary.unavailable)} unavailable, {len(summary.failed)} failed"
+    )
 
 
 def print_coverage(session: Session, tickers: list[str]) -> None:
@@ -68,16 +74,14 @@ def print_coverage(session: Session, tickers: list[str]) -> None:
         without: dict[str, str] = {}
         for ticker in tickers:
             try:
-                rows = latest_figure(reader, ticker, figure)
+                latest = latest_figure(reader, ticker, figure)
             except UnknownCompany:
                 without[ticker] = "not stored"
                 continue
-            if not rows:
-                without[ticker] = "nothing stored"
-            elif rows[0].value is None:
-                without[ticker] = rows[0].missing_reason
+            if latest.missing_reason:
+                without[ticker] = latest.missing_reason
             else:
-                labels[rows[0].concept] += 1
+                labels[next(row.concept for row in latest.rows if row.value is not None)] += 1
         used = ", ".join(f"{label} {count}" for label, count in labels.most_common())
         print(f"{figure}: {labels.total()} of {len(tickers)}" + (f" ({used})" if used else ""))
         for ticker, reason in without.items():

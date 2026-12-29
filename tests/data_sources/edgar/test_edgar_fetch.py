@@ -76,8 +76,10 @@ def test_a_former_ticker_given_to_another_company(
     web.reply(tickers, submissions("77"), NOT_FOUND)
     fetch_financials(["PSKY"], session_factory, edgar)
     with session_factory() as session:
-        row = session.scalars(select(Company)).one()
-    assert (row.cik, row.valid_from) == ("0000000077", date(2026, 10, 6))
+        found = [company_number(session, "PSKY", date(2026, 10, day)) for day in (5, 6)]
+        started = session.scalar(select(Company.valid_from).where(Company.cik == "0000000077"))
+    assert found == [SKYDANCE, "0000000077"]
+    assert started == date(2026, 10, 6)
 
 
 def test_an_unknown_ticker_is_not_covered_and_stops_nothing(
@@ -112,10 +114,25 @@ def test_an_unreadable_answer_stops_only_that_company(
     del skydance["filings"]["recent"]["form"]
     web.reply(tickers, skydance, NOT_FOUND, *oracle)
     summary = fetch_financials(["SKYD", "ORCL"], session_factory, edgar)
-    assert summary.unavailable == {"SKYD": "the answer could not be read (KeyError)"}
-    assert list(summary.stored) == ["ORCL"]
+    assert summary.failed == {"SKYD": "KeyError"}
+    assert (list(summary.stored), summary.unavailable) == (["ORCL"], {})
     with session_factory() as session:
         assert session.scalar(select(func.count()).where(Company.cik == SKYDANCE)) == 0
+
+
+def test_an_answer_the_database_refuses_stops_only_that_company(
+    web, edgar, tickers, oracle, submissions, company_facts, session_factory, monkeypatch, capsys
+) -> None:
+    huge = company_facts(("Revenues", 10**30, "2026-09-01", "2026-11-30"), cik=19617)
+    report = ("made-up-1", "10-Q", "2026-12-15", "2026-12-15T21:00:00.000Z", "2026-11-30")
+    tickers["98"] = {"cik_str": "no number", "ticker": "ODD", "title": "Odd"}
+    web.reply(tickers, submissions("19617", report), huge, *oracle)
+    monkeypatch.setattr(cli, "get_engine", lambda: session_factory.kw["bind"])
+    monkeypatch.setattr(cli, "edgar_client", lambda sessions: edgar)
+    assert cli.main(["fetch", "ODD", "JPM", "ORCL"]) == 1
+    printed = capsys.readouterr().out
+    assert "Failed: ODD: ValueError" in printed and "Failed: JPM: " in printed
+    assert "1 stored, 0 not covered, 0 unavailable, 2 failed" in printed
 
 
 # Storing
@@ -138,8 +155,40 @@ def test_what_is_stored_for_oracle(stored, session_factory) -> None:
     for fact in facts:
         assert fact.available_at == filings[fact.accession_number].available_at
         assert (fact.fetched_at, fact.fetch_id) == (facts_fetch.fetched_at, facts_fetch.id)
-    missing = {(f.figure, f.accession_number, f.missing_reason) for f in facts if f.value is None}
-    assert missing == {("gross_profit", NEWEST, NO_LABEL), ("debt", NEWEST, ONLY_PARTS)}
+    missing = {
+        (f.figure, f.missing_reason)
+        for f in facts
+        if f.value is None and f.accession_number == NEWEST
+    }
+    assert missing == {("gross_profit", NO_LABEL), ("debt", ONLY_PARTS)}
+
+
+def test_a_filing_the_list_should_have_is_left_for_the_next_time(
+    web, edgar, tickers, submissions, company_facts, joined, session_factory, tmp_path
+) -> None:
+    """The figures can be there before the list is. Stored now, it would never get its time."""
+    first = ("made-up-1", "10-Q", "2026-12-15", "2026-12-15T21:00:00.000Z", "2026-11-30")
+    second = ("made-up-2", "10-Q", "2027-03-10", "2027-03-10T21:00:00.000Z", "2027-02-28")
+    facts = joined(
+        company_facts(("Revenues", 1, "2026-09-01", "2026-11-30")),
+        company_facts(
+            ("Revenues", 2, "2026-12-01", "2027-02-28"), number="made-up-2", filed="2027-03-10"
+        ),
+        company_facts(
+            ("Revenues", 3, "2010-12-01", "2011-02-28"), number="made-up-0", filed="2011-03-10"
+        ),
+    )
+    web.reply(tickers, submissions("1341439", first), facts)
+    result = fetch_financials(["ORCL"], session_factory, edgar).stored["ORCL"]
+    assert (result.filings, result.facts) == (2, 2)  # the one from 2011 is there
+    assert any(note.startswith("made-up-2: skipped") for note in result.notes)
+
+    empty_cache(tmp_path)
+    web.reply(tickers, submissions("1341439", second, first), facts)
+    fetch_financials(["ORCL"], session_factory, edgar)
+    with session_factory() as session:
+        filing = session.scalar(select(Filing).where(Filing.accession_number == "made-up-2"))
+    assert filing.available_at == datetime(2027, 3, 10, 21, 0, tzinfo=UTC)
 
 
 def test_storing_the_same_answers_again_changes_nothing(
@@ -246,8 +295,10 @@ def test_no_margin_without_a_matching_revenue(
 
 def test_the_newest_quarter_appears_when_it_was_published(stored, session_factory) -> None:
     with session_factory() as session:
-        before = latest_figure(BacktestReader(session, PUBLISHED - SECOND), "ORCL", Figure.REVENUE)
-        after = latest_figure(BacktestReader(session, PUBLISHED), "ORCL", Figure.REVENUE)
+        before, after = (
+            latest_figure(BacktestReader(session, at), "ORCL", Figure.REVENUE).rows
+            for at in (PUBLISHED - SECOND, PUBLISHED)
+        )
         margins = [
             margin_history(BacktestReader(session, at), "ORCL", Margin.NET)[0].period_end
             for at in (PUBLISHED - SECOND, PUBLISHED)
@@ -278,17 +329,17 @@ def test_a_restated_figure_changes_only_from_the_later_filing_on(stored, session
 def test_a_live_reader_sees_nothing_from_before_it_was_stored(stored, session_factory) -> None:
     with session_factory() as session:
         early = LiveReader(session, PUBLISHED + timedelta(hours=1))
-        assert latest_figure(early, "ORCL", Figure.REVENUE) == []
+        assert latest_figure(early, "ORCL", Figure.REVENUE).rows == []
         assert margin_history(early, "ORCL", Margin.NET) == []
-        now = latest_figure(LiveReader(session, soon()), "ORCL", Figure.REVENUE)
+        now = latest_figure(LiveReader(session, soon()), "ORCL", Figure.REVENUE).rows
         assert (len(now), now[0].label) == (2, None)
 
 
 def test_a_missing_figure_is_read_as_missing(stored, session_factory) -> None:
     with session_factory() as session:
         reader = LiveReader(session, soon())
-        [gross] = latest_figure(reader, "ORCL", Figure.GROSS_PROFIT)
-        [debt] = latest_figure(reader, "ORCL", Figure.DEBT)
+        [gross] = latest_figure(reader, "ORCL", Figure.GROSS_PROFIT).rows
+        [debt] = latest_figure(reader, "ORCL", Figure.DEBT).rows
     assert (gross.value, gross.missing_reason) == (None, NO_LABEL)
     assert gross.period_end == date(2026, 11, 30)
     assert (debt.value, debt.missing_reason) == (None, ONLY_PARTS)
@@ -299,7 +350,9 @@ def test_missing_no_longer_counts_once_the_same_filing_has_a_value(stored, sessi
     with session_factory.begin() as session:
         gap = session.scalar(
             select(FinancialFact).where(
-                FinancialFact.figure == "gross_profit", FinancialFact.value.is_(None)
+                FinancialFact.figure == "gross_profit",
+                FinancialFact.value.is_(None),
+                FinancialFact.accession_number == NEWEST,
             )
         )
         session.add(
@@ -318,7 +371,7 @@ def test_missing_no_longer_counts_once_the_same_filing_has_a_value(stored, sessi
             )
         )
     with session_factory() as session:
-        [row] = latest_figure(LiveReader(session, soon()), "ORCL", Figure.GROSS_PROFIT)
+        [row] = latest_figure(LiveReader(session, soon()), "ORCL", Figure.GROSS_PROFIT).rows
     assert (row.value, row.concept) == (5, "ForgottenLabel")
 
 

@@ -86,7 +86,8 @@ def test_two_values_for_the_same_thing_are_left_out_and_named(company_facts) -> 
         )
     )
     assert facts == []
-    [((figure, _), reason)] = doubts.items()
+    [((figure, _), doubt)] = doubts.items()
+    reason = doubt.reason
     assert (figure, reason) == (Figure.REVENUE, "the filing gives 2 different values for Revenues")
     [missing] = [f for f in missing_figures(facts, doubts, END) if f.figure == Figure.REVENUE]
     assert (missing.value, missing.missing_reason) == (None, reason)
@@ -109,7 +110,8 @@ def test_a_label_that_is_only_a_part_is_left_out(
 ) -> None:
     facts, doubts = read(company_facts((label, 100, *period), (other, 5, *period)))
     assert values(facts, figure) == []
-    assert list(doubts.values()) == [f"{label} is only a part of it: the filing also gives {other}"]
+    [doubt] = doubts.values()
+    assert doubt.reason == f"{label} is only a part of it: the filing also gives {other}"
     facts, doubts = read(company_facts((label, 100, *period), (other, 0, *period)))
     assert (values(facts, figure), doubts) == ([(100, label)], {})
 
@@ -135,6 +137,45 @@ def test_a_value_in_the_wrong_unit_or_shape_is_not_used(company_facts) -> None:
     assert (facts, doubts) == ([], {})
 
 
+CONTRACT = "RevenueFromContractWithCustomerIncludingAssessedTax"
+
+
+def test_a_utilitys_total_is_used_and_not_its_contract_revenue(company_facts) -> None:
+    # Duke Energy's first quarter of 2026, in millions.
+    parts = ((CONTRACT, 8995, *QUARTER), ("RevenueNotFromContractWithCustomer", 183, *QUARTER))
+    total = ("RegulatedAndUnregulatedOperatingRevenue", 9178, *QUARTER)
+    facts, _ = read(company_facts(*parts, total))
+    assert values(facts, Figure.REVENUE) == [(9178, total[0])]
+    facts, doubts = read(company_facts(*parts))
+    assert (values(facts, Figure.REVENUE), len(doubts)) == ([], 1)
+
+
+def test_contract_revenue_below_the_rents_is_only_a_part(company_facts) -> None:
+    # Made up, after Simon Property: most of its revenue is rent.
+    facts, doubts = read(
+        company_facts((CONTRACT, 130, *QUARTER), ("OperatingLeaseLeaseIncome", 1681, *QUARTER))
+    )
+    assert (values(facts, Figure.REVENUE), len(doubts)) == ([], 1)
+
+
+def test_a_little_rent_does_not_make_revenue_doubtful(skydance_facts) -> None:
+    # Skydance's total revenue has the contract label, and it also rents out some space.
+    facts, doubts = read(skydance_facts, "0002041610-25-000044")
+    assert (4121000000, FEES) in values(facts, Figure.REVENUE, date(2025, 9, 30))
+    assert not doubts
+
+
+@pytest.mark.parametrize(("notes", "used"), [(793, False), (1870, True), (0, True)])
+def test_notes_beside_another_amount_of_long_term_debt(company_facts, notes, used) -> None:
+    # Duke in June 2012: 1,870 of long-term debt due, and 793 of notes.
+    day = (None, QUARTER[1])
+    facts, doubts = read(
+        company_facts(("LongTermDebtCurrent", 1870, *day), ("NotesPayableCurrent", notes, *day))
+    )
+    expected = [(1870, "LongTermDebtCurrent")] if used else []
+    assert (values(facts, Figure.DEBT_CURRENT), len(doubts)) == (expected, not used)
+
+
 def test_missing_figures_have_a_reason_and_no_value(oracle) -> None:
     missing = missing_figures(*read(oracle[1], NEWEST), END)
     assert {f.figure: f.missing_reason for f in missing} == {
@@ -151,9 +192,49 @@ def test_a_value_for_last_year_does_not_hide_that_this_year_has_none(company_fac
     assert Figure.GROSS_PROFIT in {f.figure for f in missing_figures(facts, doubts, END)}
 
 
-def test_the_period_a_filing_is_about_follows_its_figures() -> None:
+def test_a_doubtful_quarter_is_missing_also_if_the_year_so_far_is_fine(company_facts) -> None:
+    facts, doubts = read(
+        company_facts(
+            ("Revenues", 100, *QUARTER),
+            ("Revenues", 120, *QUARTER),
+            ("Revenues", 300, "2026-06-01", QUARTER[1]),
+        )
+    )
+    assert values(facts, Figure.REVENUE) == [(300, "Revenues")]
+    [gap] = [f for f in missing_figures(facts, doubts, END) if f.figure == Figure.REVENUE]
+    assert (gap.period_start, gap.period_end, gap.value) == (date(2026, 9, 1), END, None)
+    assert "2 different values" in gap.missing_reason
+
+
+FRIDAY = "2026-10-02"
+THIRD_QUARTER = ("2026-07-04", FRIDAY)
+
+
+@pytest.mark.parametrize(
+    "stray",
+    [
+        pytest.param(("Goodwill", 1, None, "2026-10-09"), id="a label that isn't used"),
+        pytest.param(("StockholdersEquity", 1, None, "2026-10-09"), id="a label that is used"),
+        pytest.param(("StockholdersEquity", 1, None, "2026-09-30"), id="on the report date"),
+    ],
+)
+def test_a_stray_date_does_not_move_the_period(company_facts, stray) -> None:
+    # The SEC says 30 September, the quarter ended on Friday 2 October.
+    facts, doubts = read(
+        company_facts(
+            ("Revenues", 5, *THIRD_QUARTER),
+            ("NetIncomeLoss", 1, *THIRD_QUARTER),
+            ("CashAndCashEquivalentsAtCarryingValue", 1, None, FRIDAY),
+            stray,
+        )
+    )
+    dated = [(f.figure, f.period_end) for f in facts]
+    assert period_about(date(2026, 9, 30), dated) == date.fromisoformat(FRIDAY)
+
+
+def test_the_period_is_unknown_if_no_figure_is_near_the_report_date() -> None:
     friday, last_year = date(2026, 10, 2), date(2025, 10, 3)
-    assert period_about(friday, {friday, last_year}) == friday
-    assert period_about(date(2026, 9, 30), {friday, last_year}) == friday
-    assert period_about(date(2026, 9, 30), {last_year}) is None
-    assert period_about(None, {friday}) is None
+    dated = [(Figure.CASH, friday), (Figure.CASH, last_year)]
+    assert period_about(friday, dated) == friday
+    assert period_about(friday, dated[1:]) is None
+    assert period_about(None, dated) is None

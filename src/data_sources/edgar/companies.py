@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from data_sources.as_of import company_number
 from data_sources.client import Answer
-from data_sources.models import Company
 
 
 @dataclass(frozen=True)
@@ -38,7 +37,7 @@ TICKER_CHANGES = (
 @dataclass(frozen=True)
 class CompanyFound:
     cik: str
-    rows: list[Company]  # to store; empty if the number was already known
+    rows: list[dict[str, Any]]  # to store in companies; empty if the number was already known
 
 
 def find_company(
@@ -59,25 +58,35 @@ def find_company(
     return CompanyFound(stored, []) if stored else None
 
 
-def _rows(ticker: str, cik: str, name: str, listed: Answer) -> list[Company]:
-    """The company under this ticker, and under its other known ones."""
+def _rows(ticker: str, cik: str, name: str, listed: Answer) -> list[dict[str, Any]]:
+    """The company under this ticker and its other known ones, and who had the ticker before."""
 
-    def row(ticker: str, valid_from: date | None, valid_to: date | None) -> Company:
-        times: dict[str, Any] = {
+    def row(
+        ticker: str, cik: str, name: str, valid_from: date | None, valid_to: date | None
+    ) -> dict[str, Any]:
+        return {
+            "ticker": ticker,
+            "cik": cik,
+            "name": name,
+            "valid_from": valid_from,
+            "valid_to": valid_to,
             # The list has no dates: it says what is true at the moment of the download.
             "available_at": listed.fetched_at,
             "fetched_at": listed.fetched_at,
             "fetch_id": listed.fetch_id,
         }
-        return Company(
-            ticker=ticker, cik=cik, name=name, valid_from=valid_from, valid_to=valid_to, **times
-        )
+
+    def until_the_change(change: TickerChange) -> dict[str, Any]:
+        last_day = change.first_day - timedelta(days=1)
+        return row(change.old, change.cik, change.name, None, last_day)
 
     known = [change for change in TICKER_CHANGES if change.cik == cik]
-    rows = [row(c.old, None, c.first_day - timedelta(days=1)) for c in known]
-    rows += [row(c.new, c.first_day, None) for c in known]
-    if ticker not in {stored.ticker for stored in rows}:
+    rows = [until_the_change(c) for c in known]
+    rows += [row(c.new, cik, c.name, c.first_day, None) for c in known]
+    if ticker not in {stored["ticker"] for stored in rows}:
         # A former ticker that now belongs to another company can't have done so before the change.
-        given_up = next((c.first_day for c in TICKER_CHANGES if c.old == ticker), None)
-        rows.append(row(ticker, given_up, None))
+        before = next((c for c in TICKER_CHANGES if c.old == ticker), None)
+        rows.append(row(ticker, cik, name, before.first_day if before else None, None))
+        if before:
+            rows.append(until_the_change(before))
     return rows

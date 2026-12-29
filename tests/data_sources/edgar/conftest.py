@@ -36,6 +36,11 @@ def skydance() -> dict[str, Any]:
 
 
 @pytest.fixture
+def skydance_facts() -> dict[str, Any]:
+    return real("companyfacts_skydance")
+
+
+@pytest.fixture
 def edgar(
     make_client: Callable, session_factory: sessionmaker[Session], tmp_path: Path
 ) -> EdgarClient:
@@ -77,5 +82,21 @@ def company_facts() -> Callable:
                 row["start"] = start
             labels.setdefault(label, {"units": {}})["units"].setdefault(unit, []).append(row)
         return {"cik": cik, "entityName": "Made Up Inc", "facts": {"us-gaap": labels}}
+
+    return build
+
+
+@pytest.fixture
+def joined() -> Callable:
+    """Several made-up filings in one answer."""
+
+    def build(*answers: dict[str, Any]) -> dict[str, Any]:
+        labels: dict[str, Any] = {}
+        for answer in answers:
+            for label, content in answer["facts"]["us-gaap"].items():
+                units = labels.setdefault(label, {"units": {}})["units"]
+                for unit, rows in content["units"].items():
+                    units.setdefault(unit, []).extend(rows)
+        return {**answers[0], "facts": {"us-gaap": labels}}
 
     return build

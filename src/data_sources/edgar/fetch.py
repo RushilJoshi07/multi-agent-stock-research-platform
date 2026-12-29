@@ -8,14 +8,17 @@ import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from data_sources.client import Answer, NotFound, SourceUnavailable
 from data_sources.edgar.client import TICKER_LIST, EdgarClient
 from data_sources.edgar.companies import find_company
 from data_sources.edgar.figures import (
+    ALL_ZERO,
     FactRead,
     FilingFacts,
     by_filing,
@@ -51,11 +54,12 @@ class Stored:
 
 @dataclass
 class FetchSummary:
-    """Every ticker asked for is in exactly one of the three."""
+    """Every ticker asked for is in exactly one of the four."""
 
     stored: dict[str, Stored] = field(default_factory=dict)
     not_covered: dict[str, str] = field(default_factory=dict)
     unavailable: dict[str, str] = field(default_factory=dict)
+    failed: dict[str, str] = field(default_factory=dict)  # the kind of error; details in the log
 
 
 def fetch_financials(
@@ -68,27 +72,27 @@ def fetch_financials(
         listed, no_list = None, str(exc)
 
     for ticker in dict.fromkeys(ticker.strip().upper() for ticker in tickers):
-        found = find_company(ticker, listed, session_factory)
-        if found is None and listed is None:
-            summary.unavailable[ticker] = no_list
-        elif found is None:
-            reason = "the SEC's list has no such ticker"
-            client.lists.record_not_covered(TICKER_LIST, {"ticker": ticker}, reason)
-            summary.not_covered[ticker] = reason
-        else:
-            try:
+        try:
+            found = find_company(ticker, listed, session_factory)
+            if found:
                 submissions = client.submissions(found.cik)
                 facts = _facts(client, found.cik)
                 with session_factory.begin() as session:
-                    summary.stored[ticker] = store_company(
-                        session, found.cik, found.rows, submissions, facts
-                    )
-            except SourceUnavailable as exc:
-                summary.unavailable[ticker] = str(exc)
-            except (KeyError, TypeError, ValueError) as exc:
-                # One odd answer must not stop the other companies.
-                logger.exception("%s: the SEC's answer could not be read", ticker)
-                summary.unavailable[ticker] = f"the answer could not be read ({type(exc).__name__})"
+                    stored = store_company(session, found.cik, found.rows, submissions, facts)
+                summary.stored[ticker] = stored
+            elif listed:
+                reason = "the SEC's list has no such ticker"
+                client.lists.record_not_covered(TICKER_LIST, {"ticker": ticker}, reason)
+                summary.not_covered[ticker] = reason
+            else:
+                summary.unavailable[ticker] = no_list
+        except SourceUnavailable as exc:
+            summary.unavailable[ticker] = str(exc)
+        except Exception as exc:
+            # Anything else: an odd answer, or one the database refuses. It must not stop the other
+            # companies, so it is named, counted and makes the command fail.
+            logger.exception("%s: the SEC's answer could not be stored", ticker)
+            summary.failed[ticker] = type(exc).__name__
     return summary
 
 
@@ -102,51 +106,66 @@ def _facts(client: EdgarClient, cik: str) -> Answer | None:
 def store_company(
     session: Session,
     cik: str,
-    companies: list[Company],
+    companies: list[dict[str, Any]],
     submissions: Answer,
     facts: Answer | None,
 ) -> Stored:
     # Two runs at once would both see "not stored yet".
     session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"edgar {cik}"))))
     stored = Stored()
-    _add_companies(session, cik, companies)
+    _add_companies(session, companies)
 
     listed = read_filings(submissions.data)
     stated = by_filing(facts.data) if facts else {}
+    _skip_unlisted(session, cik, listed, stated, stored)
     read = {number: read_filing(filing) for number, filing in stated.items()}
     filings = _add_filings(session, cik, listed, submissions, stated, read, facts, stored)
     if facts is None:
         stored.notes.append("the SEC has no figures for this company yet")
         return stored
 
-    # A new list, so that a second look at the same answer doesn't find the rows twice.
-    rows = {number: list(found) for number, (found, _) in read.items()}
-    newest = _newest_report(listed, stated, stored)
-    if newest:
-        end = period_about(listed[newest].period_end, stated[newest].ends)
-        if end is None:
-            stored.notes.append(f"{newest}: it isn't clear which period it is about")
-        else:
-            rows[newest] += missing_figures(*read[newest], end)
-    for number, (_, doubts) in read.items():
-        for (figure, (start, end)), reason in doubts.items():
-            period = f"{start} to {end}" if start else f"{end}"
-            stored.notes.append(f"{number}: {figure} for {period} left out: {reason}")
+    rows: dict[str, list[FactRead]] = {}
+    for number, (found, doubts) in read.items():
+        end = None
+        if number in listed and listed[number].form in ANNUAL_OR_QUARTERLY:
+            dated = [(f.figure, f.period_end) for f in found]
+            dated += [(figure, day) for figure, (_, day) in doubts]
+            end = period_about(listed[number].period_end, dated)
+        # Not for an amendment: it often repeats only a part, so what it leaves out isn't missing.
+        rows[number] = found + missing_figures(found, doubts, end)
+        if found and all(fact.value == 0 for fact in found):
+            stored.notes.append(f"{number}: {ALL_ZERO}")
+        for (figure, (start, day)), doubt in doubts.items():
+            period = f"{start} to {day}" if start else f"{day}"
+            stored.notes.append(f"{number}: {figure} for {period} left out: {doubt.reason}")
+    _note_reports_without_figures(listed, read, stored)
 
     kept = _add_facts(session, cik, rows, filings, facts, stored)
     _add_margins(session, cik, kept, stored)
     return stored
 
 
-def _add_companies(session: Session, cik: str, companies: list[Company]) -> None:
-    known = {
-        (row.ticker, row.valid_from, row.valid_to)
-        for row in session.scalars(select(Company).where(Company.cik == cik))
-    }
-    session.add_all(
-        row for row in companies if (row.ticker, row.valid_from, row.valid_to) not in known
-    )
-    session.flush()
+def _add_companies(session: Session, companies: list[dict[str, Any]]) -> None:
+    # The former owner of a ticker can be stored by another company's run at the same time.
+    if companies:
+        session.execute(insert(Company).values(companies).on_conflict_do_nothing())
+
+
+def _skip_unlisted(
+    session: Session,
+    cik: str,
+    listed: dict[str, FilingRead],
+    stated: dict[str, FilingFacts],
+    stored: Stored,
+) -> None:
+    """Leave out a filing that the list should have but doesn't have yet. Rows are never changed, so
+    stored now, without its time, it would never get it."""
+    oldest = min((filing.filed_date for filing in listed.values()), default=None)
+    known = set(session.scalars(select(Filing.accession_number).where(Filing.cik == cik)))
+    for number in stated.keys() - listed.keys() - known:
+        if oldest and stated[number].filed_date > oldest:
+            del stated[number]
+            stored.notes.append(f"{number}: skipped this time, not in the SEC's filing list yet")
 
 
 def _add_filings(
@@ -161,8 +180,8 @@ def _add_filings(
 ) -> dict[str, Filing]:
     """The company's reports, and any other filing that a figure comes from."""
     wanted = {number: (f, submissions) for number, f in listed.items() if f.form in REPORTS}
-    for number, (found, _) in read.items():
-        if found and number not in wanted:
+    for number, (found, doubts) in read.items():
+        if (found or doubts) and number not in wanted:
             filing = stated[number]
             older = FilingRead(number, filing.form, filing.filed_date, None, None)
             wanted[number] = (listed[number], submissions) if number in listed else (older, facts)
@@ -191,23 +210,21 @@ def _add_filings(
     return filings
 
 
-def _newest_report(
-    listed: dict[str, FilingRead], stated: dict[str, FilingFacts], stored: Stored
-) -> str | None:
-    """The newest annual or quarterly report that has figures. Not an amendment: that often repeats
-    only a part, so a figure it leaves out isn't missing."""
+def _note_reports_without_figures(
+    listed: dict[str, FilingRead], read: dict[str, tuple], stored: Stored
+) -> None:
+    """Only those newer than the newest report with figures: before 2009 there were none."""
     reports = [f for f in listed.values() if f.form in ANNUAL_OR_QUARTERLY]
-    reports.sort(key=lambda f: (f.period_end or f.filed_date, f.filed_date), reverse=True)
-    found = next((f for f in reports if f.accession_number in stated), None)
-    if found is None:
+    with_figures = [f.filed_date for f in reports if f.accession_number in read]
+    newest = max(with_figures, default=None)
+    if newest is None:
         stored.notes.append("the SEC has no figures from any annual or quarterly report")
-        return None
-    for filing in reports[: reports.index(found)]:
-        stored.notes.append(
-            f"{filing.accession_number}: the SEC has no figures yet from this {filing.form} "
-            f"of {filing.filed_date}"
-        )
-    return found.accession_number
+    for filing in reports:
+        if newest and filing.filed_date > newest:
+            stored.notes.append(
+                f"{filing.accession_number}: the SEC has no figures yet from this {filing.form} "
+                f"of {filing.filed_date}"
+            )
 
 
 def _add_facts(
