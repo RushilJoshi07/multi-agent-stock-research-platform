@@ -347,6 +347,7 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         verified_on=date(2026, 8, 2),
         lib_version="0.4.71b0",
     ),
+    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added.
     "CDL_INSIDE": IndicatorSpec(
         fn=ta.cdl_pattern,
         inputs=("open", "high", "low", "close"),
@@ -354,9 +355,10 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         column_prefix="CDL_INSIDE",
         cross_check=None,
         tier="extended",
-        verified=True,
-        verified_on=date(2026, 8, 2),
-        lib_version="0.4.71b0",
+        verified=False,
+        verified_on=None,
+        lib_version=None,
+        lookahead=True,
     ),
     "CFO": IndicatorSpec(
         fn=ta.cfo,

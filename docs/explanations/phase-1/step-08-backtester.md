@@ -64,7 +64,7 @@ stored directly on the strategy object, so each one gets its own name (`_ind_0`,
 project once kept them in a dictionary. Every day then saw the **last** day's value, and no error
 appeared. One of the imported tests exists for exactly that bug.
 
-This is only safe if an indicator's value for a day doesn't depend on later days. Four of the
+This is only safe if an indicator's value for a day doesn't depend on later days. Five of the
 imported ones broke that. Section 5 tells how they were found and blocked.
 
 ### No trades is an answer (`src/backtester/result.py`)
@@ -117,8 +117,8 @@ default 300.
 ### Skipped as routine
 
 - `indicators.py`: 29 hand-checked indicators and their allowed settings.
-- `extended_indicators.py`: a generated list of 193 more, of which 123 are usable. Rules can't use
-  the rest, including four that Fathom blocked (section 5).
+- `extended_indicators.py`: a generated list of 193 more, of which 122 are usable. Rules can't use
+  the rest, including five that Fathom blocked (section 5).
 - `regime.py`: labels each day as trending or choppy, calm or wild, compared with the previous 252
   trading days.
 - `confidence.py`: gives a range around an average, for example "between 1% and 4% per trade".
@@ -180,7 +180,7 @@ Run on 2026-12-28:
   old luck test gave it the *best possible* p-value, because no number counts as "at least as good
   as" NaN. Tried on the old code with 20 random runs, it gave 1/21 ≈ 0.048, where the real answer
   was 0.57. It now gives no p-value.
-- `make test`: 712 passed, including the lookahead check described next. Lint clean.
+- `make test`: 733 passed, including the lookahead check described next. Lint clean.
 
 ### Sacred Gate 1, no lookahead: a hole found, proved and blocked
 
@@ -191,8 +191,8 @@ What the imported tests check:
   ratio is above 3. That proves cheating leaves a mark. It doesn't prove cheating is blocked.
 - The day labels in `regime.py` don't change when later days are cut off.
 
-**Found.** Four imported indicators looked into the future: `VHM`, `ZIGZAGD`, `ZIGZAGS` and
-`ZIGZAGV`. A zigzag marks a price low as a turning point only after the price has risen again, but
+**Found.** Five imported indicators looked into the future: `VHM`, `ZIGZAGD`, `ZIGZAGS`, `ZIGZAGV`
+and `CDL_INSIDE`. A zigzag marks a price low as a turning point only after the price has risen again, but
 it writes the mark on the day of the low. `VHM` compares each day's trading volume with how much
 volume varies over the *whole* history, later days included. Indicators are calculated over the
 whole history first, so a rule saw these values on days when nobody could have known them.
@@ -201,16 +201,29 @@ They came over marked "verified". In the old project that meant "it runs and rea
 settings". Nobody had checked it for lookahead.
 
 **Proved.** The check is simple: calculate the indicator with the later days cut off, then again
-with all days, and compare every day they share. Before the fix, exactly these four failed:
+with all days, and compare every day they share. The first version of the check caught four:
 
 ```
 VHM: bar 856 is -0.2990652121457243 when the data ends at bar 856, but -0.3000919998914679 once later bars are added
 ZIGZAGS: bar 597 is nan when the data ends at bar 600, but 1.0 once later bars are added
 ```
 
-The damage is real. On random prices, where nothing should work, a "buy at the zigzag low" rule
+A review then showed a gap: the shortest history tried was 601 days. An indicator that fills in its
+missing first days from later ones is finished long before day 601, so it passed. Two things were
+added: much shorter histories (from 2 days up), and a second comparison that keeps the length but
+replaces the later days with very different prices. That caught a fifth:
+
+```
+CDL_INSIDE: bar 0 is 0.0, but 100.0 when the bars after bar 1 are removed
+```
+
+`CDL_INSIDE` asks whether a day's price range fits inside the previous day's. The first day has no
+previous day, so a bug in the pandas-ta library compares it with the *last* day of the history. It
+is true lookahead, but small: only the very first day is wrong.
+
+The damage from the zigzags is large. On random prices, where nothing should work, a "buy at the zigzag low" rule
 passed the luck test in 7 of 8 tries, with the best p-value possible. **Any result the old project
-got from a rule using one of these four would have been invalid.** I didn't look for such results.
+got from a rule using one of these five would have been invalid.** I didn't look for such results.
 
 **Blocked.** A rule that names one of them is refused, with this message:
 
@@ -220,15 +233,16 @@ indicator 'VHM' is blocked: it uses later prices to compute earlier values (look
 
 Two things keep it that way:
 
-- A permanent test runs the check on all 152 usable indicators, main and generated. Each is tried
-  at five cut points with the library's own settings, and with its settings at their lowest, middle
-  and highest values. All 152 pass. The same check is also given five indicators built to cheat, and
-  catches each one.
+- A permanent test runs the check on all 151 usable indicators, main and generated. Each is tried
+  with the library's own settings, and with its settings at their lowest, middle and highest values.
+  Every setting has to give values at three or more cut points, so a check that skipped its work
+  can't pass. The same check is also given eight indicators built to cheat, and catches each one.
 - The script that marks indicators as verified now runs the check too, so rebuilding the list can't
-  let the four back in.
+  let the five back in.
 
-What this check can't promise: it uses one set of made-up prices and a limited number of settings.
-An indicator that peeks only at a setting in between, or only on unusual prices, would get through.
+What this check can't promise: it samples. It uses one set of made-up prices, two replaced futures
+and a limited number of settings. An indicator that peeks only at a setting in between, or only when
+prices do something these don't, would get through. So a pass is strong evidence, not a proof.
 
 ### Also not proven
 
@@ -247,9 +261,9 @@ An indicator that peeks only at a setting in between, or only on unusual prices,
 versions of itself that sell the same way. The line it has to beat gets stricter with every idea
 tested. And too little evidence is reported as such: no trades means no p-value.
 
-**Can your backtester see the future? (hard)** It could, through four imported indicators, and I
-found that by cutting off later data and checking whether earlier values changed. They are blocked
-now, and the check is a permanent test over every indicator a rule can use. The lesson is that "runs
+**Can your backtester see the future? (hard)** It could, through five imported indicators, and I
+found that by removing or replacing later data and checking whether earlier values changed. They are
+blocked now, and the check is a permanent test over every indicator a rule can use. The lesson is that "runs
 without errors" and "safe to use" are different checks. The honest limit: the check samples settings
 and uses made-up prices, so it is strong evidence, not a proof.
 

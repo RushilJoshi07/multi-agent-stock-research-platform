@@ -13,7 +13,7 @@ untrusted until this script runs it for real. Five checks per entry:
    genuinely different output from satisfying it.
 4. Non-NaN values exist in the tail after warmup, at both bounds.
 5. No lookahead: a bar's value stays the same when later bars are added. Added in Fathom; the
-   old project's four checks passed four indicators that fail this one.
+   old project's four checks passed five indicators that fail this one.
 
 Entries passing all five flip to verified=True; everything else stays
 verified=False, which schema.py's IndicatorTerm validator already refuses to use
@@ -54,7 +54,15 @@ WARMUP_TAIL = 50
 # Bars of history kept by the lookahead check (of make_synthetic_ohlcv's 1500). Spread out, and not
 # all on the same weekday; the last one drops a single bar. Few are enough, because each one
 # compares every earlier bar too, not only the last.
-LOOKAHEAD_CUTS = (601, 857, 1103, 1290, 1499)
+LOOKAHEAD_CUTS = (601, 1103, 1290, 1397, 1499)
+# Short histories, inside the warm-up of most indicators, where a value may only be missing. Half of
+# each parameter is added per setting (see _short_cuts). An indicator that fills its early bars from
+# later ones is finished by bar 601, so only these can show it.
+SHORT_LOOKAHEAD_CUTS = (2, 5, 20, 60, 200)
+# Bars left alone when the rest of the history is replaced with different prices.
+CHANGED_FUTURE_CUTS = (2, 60)
+# Each setting must give values at this many cuts, so skipped cuts can't make a check pass empty.
+MIN_COMPARED_CUTS = 3
 
 
 # ---------------------------------------------------------------------------
@@ -243,39 +251,68 @@ def _respect_cross_check(spec: IndicatorSpec, params: dict[str, float]) -> dict[
     return {**params, larger: min(params[smaller] + 1, spec.params[larger][1])}
 
 
+def _short_cuts(params: dict[str, float]) -> set[int]:
+    return {*SHORT_LOOKAHEAD_CUTS, *(int(value // 2) for value in params.values() if value >= 4)}
+
+
+def _with_changed_future(data: pd.DataFrame, cut: int) -> pd.DataFrame:
+    """The same first `cut` bars, then far wilder ones: higher closes, a range that contains every
+    earlier bar, and more volume."""
+    changed = data.copy()
+    later = changed.index[cut:]
+    changed.loc[later, ["open", "close"]] *= 2
+    changed.loc[later, "high"] *= 3
+    changed.loc[later, "low"] /= 3
+    changed.loc[later, "volume"] *= 7
+    return changed
+
+
 def verify_no_lookahead(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, str | None]:
-    """A bar's value must be the same whether or not later bars exist yet (Sacred Gate 1).
+    """A bar's value must not depend on later bars (Sacred Gate 1).
 
     Indicators are computed over the whole history before a backtest replays it, so one that uses
-    later bars hands a rule the future. For each cut, compute with only the first `cut` bars and
-    compare all of them with the full-history values. NaN must match NaN: a zigzag's pivot is NaN
-    until later bars confirm it.
+    later bars hands a rule the future. Two comparisons with the full-history values, on every bar
+    they share. NaN must match NaN: a zigzag's pivot is NaN until later bars confirm it.
+
+    1. Later bars removed, at each cut. A cut with too little history to compute is skipped.
+    2. Later bars replaced. The length stays the same, so nothing is skipped, and it doesn't
+       depend on luck: CDL_INSIDE compares its first bar with the last one, and on this data that
+       almost never changed the answer when bars were only removed.
     """
+    changed = {cut: _with_changed_future(data, cut) for cut in CHANGED_FUTURE_CUTS}
     for params in lookahead_settings(spec):
         try:
             full = np.asarray(_run(spec, data, params), dtype=float)
+            replaced = [(cut, _run(spec, changed[cut], params)) for cut in changed]
         except Exception as e:
             return False, f"lookahead not checked: execution with params {params} raised: {e!r}"
+
+        removed = []
+        for cut in sorted({*LOOKAHEAD_CUTS, *_short_cuts(params)}):
+            try:
+                removed.append((cut, _run(spec, data.iloc[:cut], params)))
+            except Exception:  # too little history for these params
+                continue
+        with_values = sum(bool(np.isfinite(np.asarray(v, float)).any()) for _, v in removed)
+
         # Float noise only. On the machine this was written on, honest indicators match exactly;
         # the slack is for CPUs that add the same numbers in another order. The smallest real
         # lookahead found (VHM) is off by far more than this.
-        scale = np.max(np.abs(full[np.isfinite(full)]), initial=0.0)
-        compared = False
-        for cut in LOOKAHEAD_CUTS:
-            try:
-                early = np.asarray(_run(spec, data.iloc[:cut], params), dtype=float)
-            except Exception:  # too little history for these params; a later cut must work
-                continue
-            compared = compared or bool(np.isfinite(early).any())
-            same = np.isclose(early, full[:cut], rtol=1e-9, atol=1e-12 * scale, equal_nan=True)
-            if not same.all():
-                bar = int(np.flatnonzero(~same)[-1])
-                return False, (
-                    f"lookahead: with params {params}, bar {bar} is {early[bar]} when the data "
-                    f"ends at bar {cut - 1}, but {full[bar]} once later bars are added"
-                )
-        if not compared:
-            return False, f"lookahead not checked: no values at any cut with params {params}"
+        noise = 1e-12 * np.max(np.abs(full[np.isfinite(full)]), initial=0.0)
+        for how, pairs in (("removed", removed), ("replaced", replaced)):
+            for cut, values in pairs:
+                early = np.asarray(values, dtype=float)[:cut]
+                same = np.isclose(early, full[:cut], rtol=1e-9, atol=noise, equal_nan=True)
+                if not same.all():
+                    bar = int(np.flatnonzero(~same)[-1])
+                    return False, (
+                        f"lookahead: with params {params}, bar {bar} is {full[bar]}, but "
+                        f"{early[bar]} when the bars after bar {cut - 1} are {how}"
+                    )
+        if with_values < MIN_COMPARED_CUTS:
+            return False, (
+                f"lookahead not checked: with params {params}, only {with_values} cuts gave values"
+            )
     return True, None
 
 

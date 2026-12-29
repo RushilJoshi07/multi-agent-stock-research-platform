@@ -2,7 +2,7 @@
 
 Indicators are computed over the whole history before the replay starts, and the replay then shows
 the rule values up to the current bar. That is only safe if a bar's value doesn't depend on bars
-after it. The old project never checked this, and four of its "verified" indicators failed.
+after it. The old project never checked this, and five of its "verified" indicators failed.
 """
 
 import sys
@@ -33,7 +33,7 @@ from backtester.schema import IndicatorTerm, StrategyRule  # noqa: E402
 USABLE = sorted(name for name, spec in ALL_INDICATORS.items() if spec.verified)
 
 # Verified in the old project, blocked in Fathom.
-BLOCKED = ["VHM", "ZIGZAGD", "ZIGZAGS", "ZIGZAGV"]
+BLOCKED = ["CDL_INSIDE", "VHM", "ZIGZAGD", "ZIGZAGS", "ZIGZAGV"]
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +61,7 @@ def test_every_setting_checked_is_one_a_rule_may_use(name):
             assert bounds[0] in values, f"{param} never tried at its minimum"
 
 
-def test_the_blocked_list_is_exactly_these_four():
+def test_the_blocked_list_is_exactly_these_five():
     assert sorted(name for name, spec in ALL_INDICATORS.items() if spec.lookahead) == BLOCKED
 
 
@@ -123,6 +123,20 @@ def _peeks_only_in_the_middle(close, length=5):
     return close.shift(-1) if length == 51 else close.rolling(length).mean()
 
 
+def _fills_early_bars_from_later_ones(close, length=5):
+    return close.rolling(length).mean().bfill()
+
+
+def _fills_early_bars_but_refuses_short_data(close, length=5):
+    """Returns None on a short history, as pandas-ta does, so cutting the data shows nothing."""
+    return None if len(close) < length else close.rolling(length).mean().bfill()
+
+
+def _compares_the_first_bar_with_the_last(close, length=5):
+    """np.roll wraps around: bar 0's "previous bar" is the last one. CDL_INSIDE does this."""
+    return pd.Series(np.where(close < np.roll(close, 1), 1.0, 0.0), index=close.index)
+
+
 def _honest_average(close, length=5):
     return close.rolling(length).mean()
 
@@ -139,6 +153,9 @@ def _spec(fn) -> IndicatorSpec:
         _compared_with_all_history,
         _peeks_only_at_the_longest_setting,
         _peeks_only_in_the_middle,
+        _fills_early_bars_from_later_ones,
+        _fills_early_bars_but_refuses_short_data,
+        _compares_the_first_bar_with_the_last,
     ],
 )
 def test_the_check_catches_planted_lookahead(fn, ohlcv):
@@ -158,3 +175,14 @@ def test_an_indicator_that_could_not_be_checked_is_not_accepted(ohlcv):
     ok, reason = verify_no_lookahead(_spec(always_nan), ohlcv)
     assert ok is False
     assert "not checked" in reason
+
+
+def test_an_indicator_compared_at_too_few_cuts_is_not_accepted(ohlcv):
+    """Cuts with too little history are skipped. Skipping nearly all of them must not pass."""
+
+    def needs_almost_everything(close, length=5):
+        return close.rolling(5).mean() if len(close) > 1300 else None
+
+    ok, reason = verify_no_lookahead(_spec(needs_almost_everything), ohlcv)
+    assert ok is False
+    assert "only 2 cuts gave values" in reason
