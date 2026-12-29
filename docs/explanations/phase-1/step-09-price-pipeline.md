@@ -18,8 +18,9 @@ Four commands, each run as `python -m data_pipeline.cli <command>`:
 
 Every command prints each stock that failed, by name, and then ends with exit code 1.
 
-**No real download was made in this step.** All tests use made-up answers. The first real run is the
-catch-up, plan step 8. The nightly schedule is plan step 9.
+**No real download was planned in this step**, and all tests use made-up answers. One small one
+happened by mistake (section 5). The first intended run is the catch-up, plan step 8. The nightly
+schedule is plan step 9.
 
 ## 2. The code, explained
 
@@ -149,7 +150,7 @@ prices, as does SPY, which was never a member.
 
 ## 5. Verification
 
-Run on 2026-12-28, all offline:
+Run on 2026-12-28. The tests are all offline:
 
 - The old project had 14 tests here. Six belong to the stock screener, which was left behind. The
   other 8 came over: 7 run normally, and one calls the real Yahoo and is switched off.
@@ -161,10 +162,19 @@ Run on 2026-12-28, all offline:
   time at least one test failed.
 - `make test`: 284 passed. Lint clean.
 
+**One real download, by mistake.** After the last test run, `ingest` was started by hand on the test
+database, in the belief that it was empty. The last test had left two tickers in it, so Yahoo was
+really called: a few requests, nothing written outside the test database. SPY came back with 4,272
+complete days, 4 January 2010 to 28 December 2026, and no trading day missing. The made-up ticker
+MEMBER was reported as failed, and the exit code was 1. The prices themselves weren't checked
+against another source.
+
 What this doesn't prove:
 
-- That Yahoo, Wikipedia or State Street answer today in the format the code expects. The test files
-  for the last two are hand-made copies of the layout the old code read, not saved real pages.
+- That Yahoo answers this way for 500 stocks in a row, or that `check-actions` works against the
+  real service.
+- That Wikipedia or State Street answer today in the format the code expects. Their test files are
+  hand-made copies of the layout the old code read, not saved real pages.
 - That two hours after the close is enough, or that the waiting times satisfy Yahoo.
 - That the prices are right. The one test with a known price (Apple, 2 January 2024, 185.64) comes
   from the old project **without a recorded source**. It must be checked against a named source
