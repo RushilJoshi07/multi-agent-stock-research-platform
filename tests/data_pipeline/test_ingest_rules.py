@@ -213,6 +213,45 @@ def test_a_metadata_failure_leaves_the_stored_metadata_alone(
         assert session.get_one(TickerMetadata, "AAA").sector == "Technology"
 
 
+@pytest.mark.parametrize(
+    ("gap", "field"),
+    [("sector", "sector"), ("industry", "industry"), ("regularMarketPrice", "listing_status")],
+)
+def test_half_a_metadata_answer_never_erases_what_is_stored(
+    session_factory: Sessions,
+    yahoo: FakeYahoo,
+    week: list[date],
+    monday_evening: datetime,
+    gap: str,
+    field: str,
+) -> None:
+    yahoo.add("AAA", week[:-1])
+    ingest_daily(["AAA"], monday_evening - timedelta(days=3), session_factory)
+    with session_factory() as session:
+        first = session.get_one(TickerMetadata, "AAA")
+    yahoo.add("AAA", week[-1:])
+    yahoo.info_gaps["AAA"] = {gap}
+
+    summary = ingest_daily(["AAA"], monday_evening, session_factory)
+
+    assert summary.rows_written == {"AAA": 1}
+    assert field in summary.metadata_errors["AAA"]
+    with session_factory() as session:
+        now = session.get_one(TickerMetadata, "AAA")
+    assert (now.sector, now.industry, now.listing_status) == ("Technology", "Software", "active")
+    # The kept value was learned at the earlier time, not now.
+    assert now.updated_at == first.updated_at
+
+
+def test_a_fund_has_no_sector_and_that_is_not_an_error(
+    session_factory: Sessions, yahoo: FakeYahoo, week: list[date], monday_evening: datetime
+) -> None:
+    yahoo.add("SPY", week)
+    yahoo.info_gaps["SPY"] = {"sector", "industry"}
+    yahoo.quote_types["SPY"] = "ETF"
+    assert ingest_daily(["SPY"], monday_evening, session_factory).metadata_errors == {}
+
+
 def test_metadata_is_not_asked_for_again_once_yahoo_refuses_it(
     session_factory: Sessions, yahoo: FakeYahoo, week: list[date], monday_evening: datetime
 ) -> None:

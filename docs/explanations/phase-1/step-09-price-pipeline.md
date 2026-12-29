@@ -16,7 +16,8 @@ Four commands, each run as `python -m data_pipeline.cli <command>`:
 | `refetch` | Downloads the whole history again and rewrites all adjusted prices |
 | `universe-snapshot` | Stores today's list of S&P 500 members |
 
-Every command prints each stock that failed, by name, and then ends with exit code 1.
+Every command prints each stock that failed, by name, and then ends with exit code 1. `ingest` and
+`refetch` also end with 1 if any trading day is missing, even when everything else was stored.
 
 **No real download was planned in this step**, and all tests use made-up answers. One small one
 happened by mistake (section 5). The first intended run is the catch-up, plan step 8. The nightly
@@ -60,10 +61,12 @@ minutes each would take more than two days. Yahoo publishes no limits, so these 
 ### `fetch/prices.py`: only complete days
 
 ```python
-complete = (np.isfinite(merged) & (merged > 0)).all(axis=1)
+return self.priced[(self.priced[["raw_volume", "adj_volume"]] > 0).all(axis=1)]
 ```
 
-A day with any missing value isn't stored. Its date is reported instead. Two details:
+`priced` holds the days with every price. `bars`, the line above, holds those that also have a
+volume. Only `bars` may be stored as new days. Any other trading day is reported by date. Two
+details:
 
 - **Zero counts as missing.** When Yahoo has no volume for a day, yfinance writes 0. A real zero and
   a filled-in zero look the same, so neither is trusted.
@@ -89,13 +92,35 @@ Say a stock closed at 400 and then splits 4-for-1. Every older adjusted price mu
 of what it was. So a new split or dividend triggers a download of the full history.
 
 ```python
-require_every_stored_day(session, ticker, fetched)
+kept = rewrite_stored_days(session, ticker, fetched).kept_volumes
 ```
 
 Suppose Yahoo's new answer lacks one of the stored days. Rewriting the others would leave that day
 at 400 between days at 100: a fake 300% jump. So either every stored day is rewritten, or nothing
 changes and the stock is reported as failed. The split is also not logged then, because a logged
 split is never looked at again.
+
+Four more rules came out of the review:
+
+- **A missing volume doesn't block a rewrite.** The restored history has days with volume 0, for 24
+  stocks, one of them on 2,409 days. Their prices are fine. The first version refused all 24, so
+  their adjusted prices could never have been repaired. Now only the prices must be complete. If a
+  real volume is stored and Yahoo now has none, the stored one is kept and the day is reported.
+- **`check-actions` never adds a day.** `ingest` starts from the newest stored day. If
+  `check-actions` stored Monday while Friday was missing, `ingest` would never ask for Friday.
+- **No database connection is held during a download**, which can take minutes with its waits. The
+  stored days are read again just before writing, in case another run added one.
+- **A split must be visible in the prices before it is logged.** Yahoo might list a split before it
+  has adjusted its history. For a split of 3-for-2 or larger, `require_split_applied` compares the
+  adjusted close before and after the day. If it still jumps by the split's ratio, within 15%,
+  nothing is logged and the next run tries again. Smaller splits aren't checked, because an
+  ordinary bad day can look the same. Nobody has seen Yahoo do this; the check is a precaution.
+
+**What about volume after a split?** yfinance never adjusts it: its raw and adjusted volumes are the
+same number from Yahoo. As far as I know, Yahoo itself restates old volumes for splits, as it does
+prices, so 1,000 old shares become 4,000 after a 4-for-1. `adj_volume` therefore takes Yahoo's
+current number, and `raw_volume` keeps the one from the first download. A volume that was *kept*
+because Yahoo no longer has one stays on the old scale. That is why those days are reported.
 
 ### `ingest/runner.py`: one stock at a time
 
@@ -105,6 +130,8 @@ split is never looked at again.
 - If only the last day is missing, the other new days are stored, and the stock still counts as
   failed. The next run asks for the missing day again.
 - If only the sector lookup fails, the prices are kept. The old code threw both away.
+- A sector lookup is really two requests, and yfinance hides it when one fails. A stored sector,
+  industry or status is never replaced by a missing one, and the incomplete lookup is reported.
 
 Every function takes `now` and a database session factory. Tests can set the clock, and no code
 here picks a database by itself. Only `cli.py` does, through `core.db.get_engine`, which has the
@@ -160,7 +187,10 @@ Run on 2026-12-28. The tests are all offline:
   answers, to check that the stand-in behaves the same way.
 - Five parts of the code were broken on purpose, such as removing the check for later days. Each
   time at least one test failed.
-- `make test`: 284 passed. Lint clean.
+- A review then found six problems, described above. Fifteen tests were written or changed for them
+  and failed first. After the fixes, eight parts were broken on purpose. Two breaks weren't noticed
+  by any test, so tests were added for them and for one similar case. Now each break is caught.
+- `make test`: 308 passed. Lint clean.
 
 **One real download, by mistake.** After the last test run, `ingest` was started by hand on the test
 database, in the belief that it was empty. The last test had left two tickers in it, so Yahoo was
@@ -173,6 +203,7 @@ What this doesn't prove:
 
 - That Yahoo answers this way for 500 stocks in a row, or that `check-actions` works against the
   real service.
+- That Yahoo restates old volumes after a split. This is from general knowledge, not checked here.
 - That Wikipedia or State Street answer today in the format the code expects. Their test files are
   hand-made copies of the layout the old code read, not saved real pages.
 - That two hours after the close is enough, or that the waiting times satisfy Yahoo.
@@ -187,14 +218,15 @@ request stops there, and any later row is dropped before it reaches the database
 
 **Your nightly job says success. How do you know it worked? (hard)** "Success" means each stock has a
 complete price for the day the calendar says is due. The old version said success when it had
-received nothing. There are weak spots. A gap in the middle of the history is reported once and not
-fetched again until a refetch or a new split or dividend. A dividend whose amount Yahoo corrects
-later isn't noticed, because actions are recognised by type and date.
+received nothing. There are weak spots. A gap in the middle of the history makes that night's command end with 1, but
+only a refetch asks for the day again. A dividend whose amount Yahoo corrects later isn't noticed,
+because actions are recognised by type and date.
 
 **Between `ingest` and `check-actions`, are the adjusted prices consistent?** Not always. If a stock
 split since the last run, its new days are on the new scale and its old days aren't until
-`check-actions` finishes. The two must run together, in that order, before anything reads the
-prices.
+`check-actions` finishes without a failure for it. The two must run together, in that order, before
+anything reads the prices. Failures of `check-actions` are printed but not stored in the database,
+so a later program can't look up which stocks are in that state. That is known and left for later.
 
 **Why didn't you just use yfinance's bulk download?** It fetches many stocks at once and is faster.
 It also makes it harder to say which stock failed and why, and it sends Yahoo a burst of requests.

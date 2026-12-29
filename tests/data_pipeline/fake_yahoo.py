@@ -11,7 +11,7 @@ The prices are made up. No real Yahoo response is stored here.
 """
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date
 
 import pandas as pd
@@ -29,6 +29,11 @@ class FakeYahoo:
         # Raised in turn by price requests, then normal service resumes.
         self.errors: dict[str, list[Exception]] = defaultdict(list)
         self.info_errors: dict[str, Exception] = {}
+        # Parts of a metadata answer that went missing.
+        self.info_gaps: dict[str, set[str]] = defaultdict(set)
+        self.quote_types: dict[str, str] = {}
+        # Runs at every request.
+        self.on_request: Callable[[], None] = lambda: None
         # Yahoo sometimes returns bars past the end it was asked for.
         self.ignores_end = False
         self.price_calls: list[dict] = []
@@ -73,9 +78,16 @@ class FakeTicker:
     @property
     def info(self) -> dict:
         self.yahoo.info_calls.append(self.ticker)
+        self.yahoo.on_request()
         if self.ticker in self.yahoo.info_errors:
             raise self.yahoo.info_errors[self.ticker]
-        return {"sector": "Technology", "industry": "Software", "regularMarketPrice": 100.0}
+        info = {
+            "quoteType": self.yahoo.quote_types.get(self.ticker, "EQUITY"),
+            "sector": "Technology",
+            "industry": "Software",
+            "regularMarketPrice": 100.0,
+        }
+        return {k: v for k, v in info.items() if k not in self.yahoo.info_gaps[self.ticker]}
 
     def history(
         self,
@@ -90,6 +102,7 @@ class FakeTicker:
         yahoo.price_calls.append(
             {"ticker": self.ticker, "period": period, "start": start, "end": end}
         )
+        yahoo.on_request()
         if yahoo.errors[self.ticker]:
             return self._fail(yahoo.errors[self.ticker].pop(0))
 

@@ -63,7 +63,9 @@ def test_no_path_asks_for_or_stores_the_unfinished_session(
     # yfinance's `end` is exclusive, so asking up to Tuesday means Monday is the last day.
     assert yahoo.price_calls
     assert {call["end"] for call in yahoo.price_calls} == {TUESDAY}
-    assert list(closes(session_factory)) == week
+    # check-actions rewrites stored days only, so it doesn't add Monday either.
+    expected = week[:-1] if command is check_corporate_actions else week
+    assert list(closes(session_factory)) == expected
 
 
 def test_the_final_price_is_stored_once_the_session_is_complete(

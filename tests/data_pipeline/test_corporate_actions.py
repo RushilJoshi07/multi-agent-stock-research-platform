@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pandas as pd
 from prices_df import make_price_df
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from data_pipeline.db.models import CorporateActionLog, PriceBar
 from data_pipeline.fetch.prices import FetchedPrices
@@ -29,7 +29,9 @@ def _bars(raw: float, adj: float) -> pd.DataFrame:
     return df
 
 
-def test_split_detection_and_readjustment(db_session: Session) -> None:
+def test_split_detection_and_readjustment(
+    session_factory: sessionmaker[Session], db_session: Session
+) -> None:
     """Detect a new split; rewrite adj_* but leave raw_* untouched."""
     upsert_price_bars(db_session, _TICKER, _bars(raw=400.0, adj=400.0))
     db_session.commit()
@@ -44,8 +46,7 @@ def test_split_detection_and_readjustment(db_session: Session) -> None:
             return_value=FetchedPrices(_bars(raw=400.0, adj=100.0), []),
         ),
     ):
-        assert handle_corporate_actions(db_session, _TICKER, _SPLIT_DATE) == 1
-        db_session.commit()
+        assert handle_corporate_actions(session_factory, _TICKER, _SPLIT_DATE).new_actions == 1
 
     action = db_session.scalars(select(CorporateActionLog)).one()
     assert (action.ticker, action.action_type) == (_TICKER, "split")

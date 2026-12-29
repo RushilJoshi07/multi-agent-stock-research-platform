@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from data_pipeline.db.models import IngestionRun, IngestionRunTicker, PriceBar
 from data_pipeline.fetch.client import FetchError
+from data_pipeline.fetch.metadata import Metadata
 from data_pipeline.fetch.prices import FetchedPrices
 from data_pipeline.ingest.runner import DEFAULT_START, ingest_daily
 
@@ -27,7 +28,7 @@ def test_caching(session_factory: sessionmaker[Session], monday_evening: datetim
 
     with (
         patch("data_pipeline.ingest.runner.fetch_prices", side_effect=_capture_fetch),
-        patch("data_pipeline.ingest.runner.fetch_metadata", return_value={}),
+        patch("data_pipeline.ingest.runner.fetch_metadata", return_value=Metadata({}, [])),
     ):
         ingest_daily(["AAA"], monday_evening, session_factory)
         ingest_daily(["AAA"], monday_evening + timedelta(days=2), session_factory)
@@ -47,7 +48,7 @@ def test_partial_run_failure(
 
     with (
         patch("data_pipeline.ingest.runner.fetch_prices", side_effect=_side_effect),
-        patch("data_pipeline.ingest.runner.fetch_metadata", return_value={}),
+        patch("data_pipeline.ingest.runner.fetch_metadata", return_value=Metadata({}, [])),
     ):
         run_id = ingest_daily(_TICKERS, monday_evening, session_factory).run_id
 

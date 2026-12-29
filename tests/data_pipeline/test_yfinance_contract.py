@@ -13,12 +13,14 @@ from zoneinfo import ZoneInfo
 
 import pytest
 import yfinance as yf
+from yfinance._http import HTTPError
 from yfinance.base import TickerBase
 from yfinance.data import YfData
 from yfinance.exceptions import YFRateLimitError
 
 from data_pipeline.fetch.client import FetchError, RateLimited
 from data_pipeline.fetch.corporate_actions import fetch_corporate_actions
+from data_pipeline.fetch.metadata import fetch_metadata
 from data_pipeline.fetch.prices import fetch_prices
 
 NEW_YORK = ZoneInfo("America/New_York")
@@ -102,7 +104,8 @@ def test_prices_incomplete_days_and_actions(answer: Callable[[Answer], None]) ->
 
     # The 11th has no values at all and the 12th has a price but no volume.
     assert [day.date() for day in fetched.bars.index] == [DAYS[0], DAYS[3]]
-    assert fetched.incomplete == [DAYS[1], DAYS[2]]
+    assert fetched.unpriced == [DAYS[1]]
+    assert [day.date() for day in fetched.priced.index] == [DAYS[0], DAYS[2], DAYS[3]]
     first = fetched.bars.iloc[0]
     assert (first["raw_open"], first["raw_close"], first["raw_volume"]) == (400, 400, 1000)
     assert (first["adj_open"], first["adj_close"]) == (100, 100)
@@ -151,6 +154,23 @@ def test_days_after_the_last_one_asked_for_are_dropped(
     assert [day.date() for day in fetched.bars.index] == DAYS[:2]
     actions = fetch_corporate_actions("AAPL", last_day=DAYS[1])
     assert [action["action_type"] for action in actions] == ["dividend"]
+
+
+@pytest.mark.parametrize("broken", ["quoteSummary", "/v7/finance/quote"])
+def test_half_a_metadata_answer_is_an_error(monkeypatch: pytest.MonkeyPatch, broken: str) -> None:
+    """`Ticker.info` joins two requests, and by default hides it when either one fails."""
+
+    def reply(_self, url: str, params: dict | None = None) -> dict:
+        if broken in url:
+            raise HTTPError("HTTP Error 500", response=SimpleNamespace(text=""))
+        if "quoteSummary" in url:
+            profile = {"sector": "Technology", "industry": "Software"}
+            return {"quoteSummary": {"result": [{"assetProfile": profile}]}}
+        return {"quoteResponse": {"result": [{"symbol": "AAPL", "regularMarketPrice": 1.0}]}}
+
+    monkeypatch.setattr(YfData, "get_raw_json", reply)
+    with pytest.raises(FetchError, match="500"):
+        fetch_metadata("AAPL")
 
 
 def test_an_unknown_ticker_is_an_error_not_an_empty_table(

@@ -15,10 +15,18 @@ from data_pipeline.fetch.client import (
 
 @dataclass(frozen=True)
 class FetchedPrices:
-    # One row per complete day: raw_* and adj_* open, high, low, close, volume, and fetched_at.
-    bars: pd.DataFrame
-    # Days Yahoo returned with at least one value missing. They are not in `bars`.
-    incomplete: list[date]
+    # One row per day with every price: raw_* and adj_* open, high, low, close, volume, and
+    # fetched_at. A volume can be 0.
+    priced: pd.DataFrame
+    # Days Yahoo returned with at least one price missing. They are not in `priced`.
+    unpriced: list[date]
+
+    @property
+    def bars(self) -> pd.DataFrame:
+        """The complete days, the only ones that may be stored as new. yfinance writes 0 where
+        Yahoo gave no volume, so a real zero can't be told from a filled-in one, and 0 counts as
+        missing."""
+        return self.priced[(self.priced[["raw_volume", "adj_volume"]] > 0).all(axis=1)]
 
 
 @retry_on_failure
@@ -70,9 +78,9 @@ def fetch_prices(ticker: str, start: date, last_day: date) -> FetchedPrices:
     if merged.empty:
         raise FetchError(f"Yahoo returned no prices from {start} to {last_day}")
 
-    # Zero counts as missing: yfinance writes 0 where Yahoo gave no volume, so a real zero can't
-    # be told from a filled-in one, and no share trades at a price of zero.
-    complete = (np.isfinite(merged) & (merged > 0)).all(axis=1)
-    bars = merged[complete].copy()
-    bars["fetched_at"] = datetime.now(tz=UTC)
-    return FetchedPrices(bars, [day.date() for day in merged.index[~complete]])
+    prices = merged.drop(columns=["raw_volume", "adj_volume"])
+    # No share trades at a price of zero, so that is a missing price too.
+    has_prices = (np.isfinite(prices) & (prices > 0)).all(axis=1)
+    priced = merged[has_prices].copy()
+    priced["fetched_at"] = datetime.now(tz=UTC)
+    return FetchedPrices(priced, [day.date() for day in merged.index[~has_prices]])

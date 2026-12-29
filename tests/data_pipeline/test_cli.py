@@ -48,7 +48,7 @@ def test_a_clean_run_exits_zero(
     assert cli.main([command], now=monday_evening, session_factory=session_factory) == 0
 
 
-def test_missing_bars_are_printed_with_their_dates(
+def test_missing_bars_are_printed_with_their_dates_and_fail_the_command(
     session_factory: Sessions,
     yahoo: FakeYahoo,
     week: list[date],
@@ -59,7 +59,7 @@ def test_missing_bars_are_printed_with_their_dates(
         upsert_metadata(session, "GAP", {})
     yahoo.add("GAP", week)
     yahoo.blank("GAP", week[2])
-    assert cli.main(["ingest"], now=monday_evening, session_factory=session_factory) == 0
+    assert cli.main(["ingest"], now=monday_evening, session_factory=session_factory) == 1
     assert "GAP: 2026-11-12" in capsys.readouterr().out
 
 

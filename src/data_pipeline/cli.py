@@ -5,7 +5,8 @@
   check-actions      look for new splits and dividends, and rewrite adjusted prices where needed
   universe-snapshot  store today's S&P 500 members; the next ingest fetches the new ones
 
-Every ticker that failed is printed by name, and then the exit code is 1.
+Every ticker that failed is printed by name, and every missing day with its ticker. The exit code
+is 1 if any ticker failed or any day is missing, even if everything else was stored.
 """
 
 import argparse
@@ -33,6 +34,8 @@ PRICE_COMMANDS = {
     "refetch": full_refetch,
     "check-actions": check_corporate_actions,
 }
+
+KEPT_VOLUMES = "Prices rewritten, but Yahoo has no volume any more, so the stored one was kept"
 
 
 def main(
@@ -67,8 +70,8 @@ def main(
     summary = PRICE_COMMANDS[command](tickers, now, session_factory)
     if isinstance(summary, IngestSummary):
         print_ingest(summary)
-    else:
-        print_actions(summary)
+        return 1 if summary.failed or summary.missing_bars else 0
+    print_actions(summary)
     return 1 if summary.failed else 0
 
 
@@ -82,13 +85,15 @@ def print_ingest(summary: IngestSummary) -> None:
     )
     _print_each("Failed", summary.failed)
     _print_each("Missing bars, not stored and not filled in", _dates(summary.missing_bars))
-    _print_each("Prices stored, metadata not updated", summary.metadata_errors)
+    _print_each("Prices stored, metadata not fully updated", summary.metadata_errors)
+    _print_each(KEPT_VOLUMES, _dates(summary.kept_volumes))
 
 
 def print_actions(summary: ActionsSummary) -> None:
     print(f"{len(summary.new_actions)} with new splits or dividends, {len(summary.failed)} failed")
     _print_each("New splits or dividends", summary.new_actions)
     _print_each("Failed", summary.failed)
+    _print_each(KEPT_VOLUMES, _dates(summary.kept_volumes))
 
 
 def print_snapshot(summary: SnapshotSummary) -> None:
