@@ -51,18 +51,25 @@ def _to_float(token: str) -> float:
     return float(token.replace(",", ""))
 
 
+# Spaces that may sit between a minus and its number ("- 0.941", "-\t0.941").
+_SIGN_GAP = " \t "  # space, tab, non-breaking space
+
+
 def _is_spaced_minus(text: str, start: int) -> bool:
-    """True if an unsigned number starting at `start` is preceded by a minus and one space
-    ("Sharpe of - 0.941"), which `_NUMBER_RE` alone would read as +0.941. Fails closed, with two
-    exceptions where the dash is not a sign:
+    """True if an unsigned number starting at `start` is preceded by a minus and a run of
+    spaces, tabs or non-breaking spaces ("Sharpe of - 0.941"), which `_NUMBER_RE` alone would
+    read as +0.941. Fails closed, with two exceptions where the dash is not a sign:
     - a list bullet: the dash is the first non-space character on its line ("- 52 trades");
     - subtraction: the last non-space character before the dash is a digit ("3 - 0.941").
     """
-    if start < 2 or text[start - 2 : start] != "- ":
+    gap_start = start
+    while gap_start > 0 and text[gap_start - 1] in _SIGN_GAP:
+        gap_start -= 1
+    if gap_start == start or gap_start == 0 or text[gap_start - 1] != "-":
         return False
-    dash = start - 2
+    dash = gap_start - 1
     line_start = text.rfind("\n", 0, dash) + 1
-    before = text[line_start:dash].rstrip(" \t")
+    before = text[line_start:dash].rstrip(_SIGN_GAP)
     return before != "" and not before[-1].isdigit()
 
 
@@ -171,7 +178,8 @@ def _prose_matches(token: str, stored: float) -> bool:
     "0.65" and "0.7" pass for a stored 0.6519, "0.66" and "0.6520" don't. The stored value is
     rounded in its shortest decimal form (repr), half-up with exact halves away from zero, so
     0.125 -> "0.13", -0.125 -> "-0.13" and 2.675 -> "2.68" (Python's round() gives 2.67 on the
-    binary float). A non-finite or non-numeric stored value never matches.
+    binary float). Zero and single-digit integers must equal the source exactly. A non-finite
+    or non-numeric stored value never matches.
     """
     if isinstance(stored, bool) or not isinstance(stored, numbers.Real):
         return False
@@ -182,6 +190,12 @@ def _prose_matches(token: str, stored: float) -> bool:
     if not math.isfinite(as_float):
         return False
     written = Decimal(token.replace(",", ""))
+    # Zero ("0", "0.00", "0e5") and single-digit integers ("1"-"9", no decimals) are the
+    # coarsest roundings: "0" would cover any source in (-0.5, 0.5), most p-values included, and
+    # "Sharpe of 1" would cover 0.6. These must equal the source exactly.
+    _, written_digits, written_exponent = written.as_tuple()
+    if written.is_zero() or (written_exponent == 0 and len(written_digits) == 1):
+        return as_float == float(written)
     with localcontext() as ctx:
         ctx.prec = _PROSE_DECIMAL_PRECISION
         try:

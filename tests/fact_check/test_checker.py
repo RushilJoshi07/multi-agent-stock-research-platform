@@ -556,3 +556,39 @@ def test_hyphen_characters_do_not_flip_the_sign():
     for dash in ("‐", "‑"):  # hyphen, non-breaking hyphen
         orphans = scan_for_unreferenced_numbers(f"Sharpe of {dash}0.941.", _sharpe(0.941), set())
         assert orphans == ["narrative contains '-0.941', which matches no validated claim"], dash
+
+
+# ---------------------------------------------------------------------------
+# Final fix: zero and single-digit integers match exactly; any run of spaces after a minus
+# ---------------------------------------------------------------------------
+
+
+def test_a_prose_zero_matches_only_a_stored_zero():
+    for text in ("0", "0.0", "0.00", "0e5", "-0.00"):
+        for stored in (0.432, 0.001, -0.001, 123.0):
+            assert not _passes(f"It was {text}.", stored), (text, stored)
+    for text in ("0", "0.0", "0.00", "0e5", "-0.0"):
+        assert _passes(f"It was {text}.", 0.0), text
+
+
+def test_a_single_digit_prose_integer_matches_only_an_equal_stored_value():
+    assert not _passes("Sharpe of 1.", 0.6)
+    assert not _passes("Sharpe of -1.", -0.6)
+    assert not _passes("It made 5 trades.", 5.4)
+    assert _passes("It made 5 trades.", 5)
+    assert _passes("It made 5 trades.", 5.0)
+    assert _passes("A 52% win rate.", 52.3)  # two digits: normal rounding
+    assert _passes("Sharpe of 1.0.", 0.96)  # has decimals: normal rounding
+
+
+def test_a_minus_followed_by_any_run_of_spaces_keeps_its_sign():
+    for gap in ("  ", "\t", "\u00a0", " \t\u00a0 "):
+        orphans = scan_for_unreferenced_numbers(f"Sharpe of -{gap}0.941.", _sharpe(0.941), set())
+        assert orphans == ["narrative contains '-0.941', which matches no validated claim"], gap
+
+
+def test_bullets_and_subtraction_still_hold_with_any_run_of_spaces():
+    trades = [Claim(statement="x", tool_call_trace_id=101, metric="num_trades", value=52)]
+    for narrative in ("-\t52 trades", "  -  52 trades", "\u00a0-\u00a052 trades", "x:\n\t-\t52"):
+        assert scan_for_unreferenced_numbers(narrative, trades, set()) == [], narrative
+    assert scan_for_unreferenced_numbers("3 -\t0.941", _sharpe(0.941), {3.0}) == []
