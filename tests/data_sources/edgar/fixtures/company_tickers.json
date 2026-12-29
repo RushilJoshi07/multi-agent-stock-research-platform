@@ -1,0 +1,32 @@
+{
+"14": {
+"cik_str": 19617,
+"ticker": "JPM",
+"title": "JPMORGAN CHASE & CO"
+},
+"28": {
+"cik_str": 1341439,
+"ticker": "ORCL",
+"title": "ORACLE CORP"
+},
+"169": {
+"cik_str": 2023554,
+"ticker": "SNDK",
+"title": "Sandisk Corp"
+},
+"364": {
+"cik_str": 2128626,
+"ticker": "VYLR",
+"title": "Vylor Inc."
+},
+"374": {
+"cik_str": 2041610,
+"ticker": "SKYD",
+"title": "Skydance Corp"
+},
+"8413": {
+"cik_str": 1341439,
+"ticker": "ORCL-PD",
+"title": "ORACLE CORP"
+}
+}
