@@ -1,8 +1,9 @@
 """Run the price pipeline by hand: python -m data_pipeline.cli <command>
 
-  ingest         store new prices up to the last completed session
-  refetch        fetch the whole history again and rewrite the adjusted prices
-  check-actions  look for new splits and dividends, and rewrite adjusted prices where needed
+  ingest             store new prices up to the last completed session
+  refetch            fetch the whole history again and rewrite the adjusted prices
+  check-actions      look for new splits and dividends, and rewrite adjusted prices where needed
+  universe-snapshot  store today's S&P 500 members; the next ingest fetches the new ones
 
 Every ticker that failed is printed by name, and then the exit code is 1.
 """
@@ -15,6 +16,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy.orm import Session, sessionmaker
 
 from core.db import get_engine
+from data_pipeline.fetch.client import FetchError
 from data_pipeline.ingest.checks import iso_list
 from data_pipeline.ingest.runner import (
     ActionsSummary,
@@ -24,8 +26,9 @@ from data_pipeline.ingest.runner import (
     ingest_daily,
 )
 from data_pipeline.universe import all_tickers
+from data_pipeline.universe_snapshot import SnapshotSummary, take_snapshot
 
-COMMANDS = {
+PRICE_COMMANDS = {
     "ingest": ingest_daily,
     "refetch": full_refetch,
     "check-actions": check_corporate_actions,
@@ -42,10 +45,18 @@ def main(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("command", choices=[*PRICE_COMMANDS, "universe-snapshot"])
     command = parser.parse_args(argv).command
     now = now or datetime.now(tz=UTC)
     session_factory = session_factory or sessionmaker(bind=get_engine())
+
+    if command == "universe-snapshot":
+        try:
+            print_snapshot(take_snapshot(now, session_factory))
+        except FetchError as exc:
+            print(f"No snapshot was stored: {exc}")
+            return 1
+        return 0
 
     with session_factory() as session:
         tickers = all_tickers(session)
@@ -53,7 +64,7 @@ def main(
         print("No tickers are tracked, so there is nothing to do.")
         return 1
 
-    summary = COMMANDS[command](tickers, now, session_factory)
+    summary = PRICE_COMMANDS[command](tickers, now, session_factory)
     if isinstance(summary, IngestSummary):
         print_ingest(summary)
     else:
@@ -78,6 +89,17 @@ def print_actions(summary: ActionsSummary) -> None:
     print(f"{len(summary.new_actions)} with new splits or dividends, {len(summary.failed)} failed")
     _print_each("New splits or dividends", summary.new_actions)
     _print_each("Failed", summary.failed)
+
+
+def print_snapshot(summary: SnapshotSummary) -> None:
+    print(f"Stored {len(summary.members)} members as of {summary.snapshot_at.isoformat()}")
+    for title, tickers in (
+        ("On Wikipedia, not held by SPY", summary.only_wikipedia),
+        ("Held by SPY, not on Wikipedia", summary.only_spy),
+        ("Joined since the last snapshot", summary.joined),
+        ("Left since the last snapshot", summary.left),
+    ):
+        print(f"{title}: {', '.join(tickers) or 'none'}")
 
 
 def _dates(by_ticker: dict[str, list[date]]) -> dict[str, str]:
