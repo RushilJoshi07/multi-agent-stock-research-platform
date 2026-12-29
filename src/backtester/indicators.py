@@ -81,6 +81,9 @@ def _infer_inputs(fn: Callable) -> tuple[str, ...]:
 # parameter would let a StrategyRule silently request a shifted series under the
 # guise of an indicator setting -- a lookahead vector one level removed from where
 # Sacred Gate 1 actually checks. Left at pandas-ta's own default (unset) instead.
+# `prenan` is excluded for the same reason (added in Fathom): it says how many warm-up bars to
+# blank. HT_TRENDLINE's early bars can read prices from the END of the history, and only the
+# default of 63 hides all of them; the old registry let a rule set 1.
 _NON_TUNABLE_PARAMS = {
     "append",
     "offset",
@@ -88,6 +91,7 @@ _NON_TUNABLE_PARAMS = {
     "fill_method",
     "signal_indicators",
     "col_names",
+    "prenan",
 }
 _NUMERIC_TYPES = (int, float, np.integer, np.floating)
 

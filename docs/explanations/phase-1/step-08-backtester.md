@@ -211,7 +211,7 @@ ZIGZAGS: bar 597 is nan when the data ends at bar 600, but 1.0 once later bars a
 A review then showed a gap: the shortest history tried was 601 days. An indicator that fills in its
 missing first days from later ones is finished long before day 601, so it passed. Two things were
 added: much shorter histories (from 2 days up), and a second comparison that keeps the length but
-replaces the later days with very different prices. That caught a fifth:
+replaces the later days with very different prices, once higher and once lower. That caught a fifth:
 
 ```
 CDL_INSIDE: bar 0 is 0.0, but 100.0 when the bars after bar 1 are removed
@@ -220,6 +220,17 @@ CDL_INSIDE: bar 0 is 0.0, but 100.0 when the bars after bar 1 are removed
 `CDL_INSIDE` asks whether a day's price range fits inside the previous day's. The first day has no
 previous day, so a bug in the pandas-ta library compares it with the *last* day of the history. It
 is true lookahead, but small: only the very first day is wrong.
+
+A second review found a sixth case that depends on a setting. `HT_TRENDLINE` averages up to 50 days
+back. Around day 40 there aren't 50 days yet, and the library then reads from the *end* of the
+history. It normally hides its first 63 days, which covers all of this. But the setting that hides
+them, `prenan`, could be changed by a rule. With `prenan` at 1 and steadily rising prices:
+
+```
+bar 40 is 123.74615384615386, but 120.05384615384617 when the bars after bar 59 are removed
+```
+
+It doesn't happen on the prices the permanent test normally uses, so that test had passed it.
 
 The damage from the zigzags is large. On random prices, where nothing should work, a "buy at the zigzag low" rule
 passed the luck test in 7 of 8 tries, with the best p-value possible. **Any result the old project
@@ -236,13 +247,19 @@ Two things keep it that way:
 - A permanent test runs the check on all 151 usable indicators, main and generated. Each is tried
   with the library's own settings, and with its settings at their lowest, middle and highest values.
   Every setting has to give values at three or more cut points, so a check that skipped its work
-  can't pass. The same check is also given eight indicators built to cheat, and catches each one.
+  can't pass. The same check is also given nine indicators built to cheat, and catches each one.
+- `HT_TRENDLINE` stays usable, but a rule can no longer set `prenan`, so the 63 days stay hidden. No
+  other usable indicator offers such a setting. A test on steadily rising prices guards this one.
 - The script that marks indicators as verified now runs the check too, so rebuilding the list can't
   let the five back in.
 
-What this check can't promise: it samples. It uses one set of made-up prices, two replaced futures
-and a limited number of settings. An indicator that peeks only at a setting in between, or only when
-prices do something these don't, would get through. So a pass is strong evidence, not a proof.
+What this check can't promise: it samples. It uses one set of made-up prices, two kinds of replaced
+future (much higher and much lower prices) and a limited number of settings. An indicator that peeks
+only at a setting in between, or only when prices do something these don't, would get through.
+`HT_TRENDLINE` did exactly that, and was found by reading its code. So a pass is strong evidence, not
+a proof. As a one-off, the check was also run on six other price shapes, including steady rises, steady
+falls and waves. It found no other indicator that looks ahead. On some of those
+shapes, four indicators (`CRSI`, `HILOL`, `HILOS`, `QQES`) gave too few values to be fully checked.
 
 ### Also not proven
 

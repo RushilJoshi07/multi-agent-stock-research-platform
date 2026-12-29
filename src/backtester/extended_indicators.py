@@ -832,7 +832,7 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
     "HT_TRENDLINE": IndicatorSpec(
         fn=ta.ht_trendline,
         inputs=("close",),
-        params={"prenan": (0.0, 1.0)},
+        params={},
         column_prefix=None,
         cross_check=None,
         tier="extended",

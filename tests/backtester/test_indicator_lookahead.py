@@ -6,10 +6,12 @@ after it. The old project never checked this, and five of its "verified" indicat
 """
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pandas_ta as ta
 import pytest
 from pydantic import ValidationError
 
@@ -25,7 +27,11 @@ from verify_extended_indicators import (  # noqa: E402
     verify_one,
 )
 
-from backtester.indicators import IndicatorSpec  # noqa: E402
+from backtester.indicators import (  # noqa: E402
+    _NON_TUNABLE_PARAMS,
+    IndicatorSpec,
+    _numeric_tunable_params,
+)
 from backtester.registry import ALL_INDICATORS  # noqa: E402
 from backtester.schema import IndicatorTerm, StrategyRule  # noqa: E402
 
@@ -100,6 +106,35 @@ def test_rewriting_the_generated_file_keeps_the_block():
     assert "lookahead=True" in source
 
 
+def test_ht_trendline_does_not_look_ahead_on_steadily_rising_prices(ohlcv):
+    """Its early bars average up to 50 prices back, past the start of the history, where the library
+    reads from the end instead. On the usual test prices that doesn't happen; on these it does.
+    The library's default hides those bars (prenan=63), and a rule must not be able to show them."""
+    rising = ohlcv.copy()
+    for column in ("open", "high", "low", "close"):
+        rising[column] = 100.0 + np.arange(len(rising))
+    ok, reason = verify_no_lookahead(ALL_INDICATORS["HT_TRENDLINE"], rising)
+    assert ok, reason
+
+
+def test_a_rule_cannot_uncover_the_bars_ht_trendline_hides():
+    IndicatorTerm(name="HT_TRENDLINE")
+    with pytest.raises(ValidationError, match="'prenan'.*future prices"):
+        IndicatorTerm(name="HT_TRENDLINE", params={"prenan": 1})
+
+
+def test_regenerating_never_offers_a_param_that_shows_the_future(ohlcv):
+    """The generator asks _numeric_tunable_params which params a rule may set, and the verify script
+    refuses a spec that offers one of the fixed params anyway."""
+    assert "prenan" not in _numeric_tunable_params(ta.ht_trendline)
+    old_spec = replace(ALL_INDICATORS["HT_TRENDLINE"], params={"prenan": (0.0, 1.0)})
+    ok, reason = verify_one(old_spec, ohlcv)
+    assert ok is False
+    assert "prenan" in reason
+    for name in USABLE:
+        assert not _NON_TUNABLE_PARAMS & ALL_INDICATORS[name].params.keys(), name
+
+
 # The check itself must be able to fail, for each way of peeking.
 
 
@@ -137,6 +172,12 @@ def _compares_the_first_bar_with_the_last(close, length=5):
     return pd.Series(np.where(close < np.roll(close, 1), 1.0, 0.0), index=close.index)
 
 
+def _four_times_the_previous_bar(close, length=5):
+    """Also wraps around, but here the first bar's answer changes only if the last price is much
+    lower."""
+    return pd.Series(np.where(np.roll(close, 1) * 4 < close, 1.0, 0.0), index=close.index)
+
+
 def _honest_average(close, length=5):
     return close.rolling(length).mean()
 
@@ -156,6 +197,7 @@ def _spec(fn) -> IndicatorSpec:
         _fills_early_bars_from_later_ones,
         _fills_early_bars_but_refuses_short_data,
         _compares_the_first_bar_with_the_last,
+        _four_times_the_previous_bar,
     ],
 )
 def test_the_check_catches_planted_lookahead(fn, ohlcv):

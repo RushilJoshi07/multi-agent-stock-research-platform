@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .indicators import validate_offset
+from .indicators import _NON_TUNABLE_PARAMS, validate_offset
 from .registry import ALL_INDICATORS
 
 
@@ -101,6 +101,12 @@ class IndicatorTerm(_OffsetTerm):
             raise ValueError(f"indicator {self.name!r} is not verified")
         for pname, pval in self.params.items():
             if pname not in spec.params:
+                if pname in _NON_TUNABLE_PARAMS:
+                    raise ValueError(
+                        f"{self.name} has no param {pname!r} that a rule may set: it always keeps "
+                        "the library's default, because changing settings like this can show a "
+                        "rule future prices"
+                    )
                 raise ValueError(f"{self.name} has no param {pname!r}")
             lo, hi = spec.params[pname]
             if not (lo <= pval <= hi):

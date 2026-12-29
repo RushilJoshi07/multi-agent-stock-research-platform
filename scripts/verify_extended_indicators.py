@@ -43,6 +43,7 @@ from _extended_codegen import (  # noqa: E402
 
 from backtester.extended_indicators import EXTENDED_INDICATORS  # noqa: E402
 from backtester.indicators import (  # noqa: E402
+    _NON_TUNABLE_PARAMS,
     IndicatorSpec,
     normalize_params,
     select_output_column,
@@ -54,13 +55,14 @@ WARMUP_TAIL = 50
 # Bars of history kept by the lookahead check (of make_synthetic_ohlcv's 1500). Spread out, and not
 # all on the same weekday; the last one drops a single bar. Few are enough, because each one
 # compares every earlier bar too, not only the last.
-LOOKAHEAD_CUTS = (601, 1103, 1290, 1397, 1499)
+LOOKAHEAD_CUTS = (601, 1290, 1397, 1499)
 # Short histories, inside the warm-up of most indicators, where a value may only be missing. Half of
 # each parameter is added per setting (see _short_cuts). An indicator that fills its early bars from
 # later ones is finished by bar 601, so only these can show it.
 SHORT_LOOKAHEAD_CUTS = (2, 5, 20, 60, 200)
-# Bars left alone when the rest of the history is replaced with different prices.
-CHANGED_FUTURE_CUTS = (2, 60)
+# Bars left alone when the rest of the history is replaced: with higher prices and wide daily
+# ranges, or with lower prices and narrow ones.
+CHANGED_FUTURES = ((2, "higher"), (60, "higher"), (60, "lower"))
 # Each setting must give values at this many cuts, so skipped cuts can't make a check pass empty.
 MIN_COMPARED_CUTS = 3
 
@@ -255,15 +257,22 @@ def _short_cuts(params: dict[str, float]) -> set[int]:
     return {*SHORT_LOOKAHEAD_CUTS, *(int(value // 2) for value in params.values() if value >= 4)}
 
 
-def _with_changed_future(data: pd.DataFrame, cut: int) -> pd.DataFrame:
-    """The same first `cut` bars, then far wilder ones: higher closes, a range that contains every
-    earlier bar, and more volume."""
+def _with_changed_future(data: pd.DataFrame, cut: int, kind: str) -> pd.DataFrame:
+    """The same first `cut` bars, then very different ones."""
     changed = data.copy()
     later = changed.index[cut:]
-    changed.loc[later, ["open", "close"]] *= 2
-    changed.loc[later, "high"] *= 3
-    changed.loc[later, "low"] /= 3
-    changed.loc[later, "volume"] *= 7
+    if kind == "higher":  # double the price, a range that contains every earlier bar, busy
+        changed.loc[later, ["open", "close"]] *= 2
+        changed.loc[later, "high"] *= 3
+        changed.loc[later, "low"] /= 3
+        changed.loc[later, "volume"] *= 7
+    else:  # a tenth of the price, almost no range, quiet
+        close = changed.loc[later, "close"] / 10
+        changed.loc[later, "open"] = close
+        changed.loc[later, "close"] = close
+        changed.loc[later, "high"] = close * 1.0001
+        changed.loc[later, "low"] = close * 0.9999
+        changed.loc[later, "volume"] /= 7
     return changed
 
 
@@ -275,15 +284,19 @@ def verify_no_lookahead(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, 
     they share. NaN must match NaN: a zigzag's pivot is NaN until later bars confirm it.
 
     1. Later bars removed, at each cut. A cut with too little history to compute is skipped.
-    2. Later bars replaced. The length stays the same, so nothing is skipped, and it doesn't
-       depend on luck: CDL_INSIDE compares its first bar with the last one, and on this data that
-       almost never changed the answer when bars were only removed.
+    2. Later bars replaced, once with higher prices and once with lower. The length stays the same,
+       so nothing is skipped. It also depends less on luck: CDL_INSIDE compares its first bar with
+       the last one, and on this data removing bars almost never changed the answer. Both
+       directions are needed, because "the last price is higher" stays true if prices only rise.
+
+    This samples prices and settings, so a pass is strong evidence, not proof. HT_TRENDLINE passed
+    on this data with a setting that looked ahead on other prices (see _NON_TUNABLE_PARAMS).
     """
-    changed = {cut: _with_changed_future(data, cut) for cut in CHANGED_FUTURE_CUTS}
+    changed = [(cut, _with_changed_future(data, cut, kind)) for cut, kind in CHANGED_FUTURES]
     for params in lookahead_settings(spec):
         try:
             full = np.asarray(_run(spec, data, params), dtype=float)
-            replaced = [(cut, _run(spec, changed[cut], params)) for cut in changed]
+            replaced = [(cut, _run(spec, future, params)) for cut, future in changed]
         except Exception as e:
             return False, f"lookahead not checked: execution with params {params} raised: {e!r}"
 
@@ -317,6 +330,10 @@ def verify_no_lookahead(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, 
 
 
 def verify_one(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, str | None]:
+    fixed = sorted(_NON_TUNABLE_PARAMS & spec.params.keys())
+    if fixed:
+        return False, f"lets a rule set {fixed}, which must stay at the library's default"
+
     try:
         series_min, series_max = verify_execution_and_shape(spec, data)
     except Exception as e:  # noqa: BLE001
