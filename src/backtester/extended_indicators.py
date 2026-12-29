@@ -2279,6 +2279,7 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         verified_on=date(2026, 8, 2),
         lib_version="0.4.71b0",
     ),
+    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added.
     "VHM": IndicatorSpec(
         fn=ta.vhm,
         inputs=("volume",),
@@ -2286,9 +2287,10 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         column_prefix=None,
         cross_check=None,
         tier="extended",
-        verified=True,
-        verified_on=date(2026, 8, 2),
-        lib_version="0.4.71b0",
+        verified=False,
+        verified_on=None,
+        lib_version=None,
+        lookahead=True,
     ),
     "VIDYA": IndicatorSpec(
         fn=ta.vidya,
@@ -2345,6 +2347,7 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         verified_on=date(2026, 8, 2),
         lib_version="0.4.71b0",
     ),
+    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added.
     "ZIGZAGD": IndicatorSpec(
         fn=ta.zigzag,
         inputs=("high", "low"),
@@ -2352,10 +2355,12 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         column_prefix="ZIGZAGd_",
         cross_check=None,
         tier="extended",
-        verified=True,
-        verified_on=date(2026, 8, 2),
-        lib_version="0.4.71b0",
+        verified=False,
+        verified_on=None,
+        lib_version=None,
+        lookahead=True,
     ),
+    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added.
     "ZIGZAGS": IndicatorSpec(
         fn=ta.zigzag,
         inputs=("high", "low"),
@@ -2363,10 +2368,12 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         column_prefix="ZIGZAGs_",
         cross_check=None,
         tier="extended",
-        verified=True,
-        verified_on=date(2026, 8, 2),
-        lib_version="0.4.71b0",
+        verified=False,
+        verified_on=None,
+        lib_version=None,
+        lookahead=True,
     ),
+    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added.
     "ZIGZAGV": IndicatorSpec(
         fn=ta.zigzag,
         inputs=("high", "low"),
@@ -2374,9 +2381,10 @@ EXTENDED_INDICATORS: dict[str, IndicatorSpec] = {
         column_prefix="ZIGZAGv_",
         cross_check=None,
         tier="extended",
-        verified=True,
-        verified_on=date(2026, 8, 2),
-        lib_version="0.4.71b0",
+        verified=False,
+        verified_on=None,
+        lib_version=None,
+        lookahead=True,
     ),
     "ZLMA": IndicatorSpec(
         fn=ta.zlma,

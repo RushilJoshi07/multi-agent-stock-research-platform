@@ -1,7 +1,7 @@
 """Execute-and-check verification for extended-tier indicator candidates.
 
 Everything scripts/generate_extended_indicators.py wrote is verified=False and
-untrusted until this script runs it for real. Four checks per entry:
+untrusted until this script runs it for real. Five checks per entry:
 
 1. Executes at declared min and max bounds without raising; DataFrame outputs
    match their column_prefix to exactly 1 column at both endpoints.
@@ -12,8 +12,10 @@ untrusted until this script runs it for real. Four checks per entry:
    on the LLM's word: violating the ordering must either fail or produce
    genuinely different output from satisfying it.
 4. Non-NaN values exist in the tail after warmup, at both bounds.
+5. No lookahead: a bar's value stays the same when later bars are added. Added in Fathom; the
+   old project's four checks passed four indicators that fail this one.
 
-Entries passing all four flip to verified=True; everything else stays
+Entries passing all five flip to verified=True; everything else stays
 verified=False, which schema.py's IndicatorTerm validator already refuses to use
 -- no new logic needed for "unverified means unusable."
 
@@ -48,6 +50,11 @@ from backtester.indicators import (  # noqa: E402
 
 LIB_VERSION = version("pandas_ta")
 WARMUP_TAIL = 50
+
+# Bars of history kept by the lookahead check (of make_synthetic_ohlcv's 1500). Spread out, and not
+# all on the same weekday; the last one drops a single bar. Few are enough, because each one
+# compares every earlier bar too, not only the last.
+LOOKAHEAD_CUTS = (601, 857, 1103, 1290, 1499)
 
 
 # ---------------------------------------------------------------------------
@@ -126,7 +133,7 @@ def _cross_check_orderings(
 
 
 # ---------------------------------------------------------------------------
-# The four checks
+# The five checks
 # ---------------------------------------------------------------------------
 
 
@@ -196,6 +203,82 @@ def verify_cross_check(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, s
     return True, None
 
 
+def lookahead_settings(spec: IndicatorSpec) -> list[dict[str, float]]:
+    """The parameter sets to try for lookahead, which can depend on a parameter: the library's
+    defaults (a rule may leave every param out); all params at min, middle and max; and each param
+    at its min and max with the others in the middle.
+
+    Rules can't use a set that breaks the spec's cross_check (fast < slow), so there the param that
+    must be larger is raised to just above the other one.
+    """
+    low = {p: lo for p, (lo, hi) in spec.params.items()}
+    high = {p: hi for p, (lo, hi) in spec.params.items()}
+    middle = {}
+    for p, (lo, hi) in spec.params.items():
+        mid = param_midpoint((lo, hi))  # a whole number, so outside narrow bounds like (0.01, 0.1)
+        middle[p] = mid if lo <= mid <= hi else (lo + hi) / 2
+
+    candidates = [{}, low, middle, high]
+    for p in spec.params:
+        candidates += [{**middle, p: low[p]}, {**middle, p: high[p]}]
+
+    settings: list[dict[str, float]] = []
+    for params in candidates:
+        if spec.cross_check and params:
+            params = _respect_cross_check(spec, params)
+        if params not in settings:
+            settings.append(params)
+    return settings
+
+
+def _respect_cross_check(spec: IndicatorSpec, params: dict[str, float]) -> dict[str, float]:
+    left, right = spec.cross_check["left"], spec.cross_check["right"]
+    smaller, larger = (right, left) if spec.cross_check["type"] == "greater_than" else (left, right)
+    if spec.cross_check["type"] == "not_equal":
+        broken = params[left] == params[right]
+    else:
+        broken = params[smaller] >= params[larger]
+    if not broken:
+        return params
+    return {**params, larger: min(params[smaller] + 1, spec.params[larger][1])}
+
+
+def verify_no_lookahead(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, str | None]:
+    """A bar's value must be the same whether or not later bars exist yet (Sacred Gate 1).
+
+    Indicators are computed over the whole history before a backtest replays it, so one that uses
+    later bars hands a rule the future. For each cut, compute with only the first `cut` bars and
+    compare all of them with the full-history values. NaN must match NaN: a zigzag's pivot is NaN
+    until later bars confirm it.
+    """
+    for params in lookahead_settings(spec):
+        try:
+            full = np.asarray(_run(spec, data, params), dtype=float)
+        except Exception as e:
+            return False, f"lookahead not checked: execution with params {params} raised: {e!r}"
+        # Float noise only. On the machine this was written on, honest indicators match exactly;
+        # the slack is for CPUs that add the same numbers in another order. The smallest real
+        # lookahead found (VHM) is off by far more than this.
+        scale = np.max(np.abs(full[np.isfinite(full)]), initial=0.0)
+        compared = False
+        for cut in LOOKAHEAD_CUTS:
+            try:
+                early = np.asarray(_run(spec, data.iloc[:cut], params), dtype=float)
+            except Exception:  # too little history for these params; a later cut must work
+                continue
+            compared = compared or bool(np.isfinite(early).any())
+            same = np.isclose(early, full[:cut], rtol=1e-9, atol=1e-12 * scale, equal_nan=True)
+            if not same.all():
+                bar = int(np.flatnonzero(~same)[-1])
+                return False, (
+                    f"lookahead: with params {params}, bar {bar} is {early[bar]} when the data "
+                    f"ends at bar {cut - 1}, but {full[bar]} once later bars are added"
+                )
+        if not compared:
+            return False, f"lookahead not checked: no values at any cut with params {params}"
+    return True, None
+
+
 def verify_one(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, str | None]:
     try:
         series_min, series_max = verify_execution_and_shape(spec, data)
@@ -206,6 +289,7 @@ def verify_one(spec: IndicatorSpec, data: pd.DataFrame) -> tuple[bool, str | Non
         lambda: verify_non_nan(series_min, series_max),
         lambda: verify_sensitivity(spec, data),
         lambda: verify_cross_check(spec, data),
+        lambda: verify_no_lookahead(spec, data),
     ):
         ok, reason = check()
         if not ok:
@@ -235,7 +319,11 @@ def main() -> None:
 
         if ok:
             updated[name] = replace(
-                spec, verified=True, verified_on=date.today(), lib_version=LIB_VERSION
+                spec,
+                verified=True,
+                verified_on=date.today(),
+                lib_version=LIB_VERSION,
+                lookahead=False,
             )
             verified_count += 1
         else:

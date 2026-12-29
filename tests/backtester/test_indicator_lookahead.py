@@ -1,0 +1,160 @@
+"""Sacred Gate 1 for indicators: no indicator a rule can use may look at later bars.
+
+Indicators are computed over the whole history before the replay starts, and the replay then shows
+the rule values up to the current bar. That is only safe if a bar's value doesn't depend on bars
+after it. The old project never checked this, and four of its "verified" indicators failed.
+"""
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from _extended_codegen import (  # noqa: E402
+    make_synthetic_ohlcv,
+    render_extended_indicators_module,
+)
+from verify_extended_indicators import (  # noqa: E402
+    lookahead_settings,
+    verify_no_lookahead,
+    verify_one,
+)
+
+from backtester.indicators import IndicatorSpec  # noqa: E402
+from backtester.registry import ALL_INDICATORS  # noqa: E402
+from backtester.schema import IndicatorTerm, StrategyRule  # noqa: E402
+
+# One entry per output column a rule can select.
+USABLE = sorted(name for name, spec in ALL_INDICATORS.items() if spec.verified)
+
+# Verified in the old project, blocked in Fathom.
+BLOCKED = ["VHM", "ZIGZAGD", "ZIGZAGS", "ZIGZAGV"]
+
+
+@pytest.fixture(scope="module")
+def ohlcv() -> pd.DataFrame:
+    return make_synthetic_ohlcv()
+
+
+@pytest.mark.parametrize("name", USABLE)
+def test_usable_indicator_does_not_look_ahead(name, ohlcv):
+    ok, reason = verify_no_lookahead(ALL_INDICATORS[name], ohlcv)
+    assert ok, f"{name}: {reason}"
+
+
+@pytest.mark.parametrize("name", USABLE)
+def test_every_setting_checked_is_one_a_rule_may_use(name):
+    """Otherwise the check above could spend itself on settings the schema refuses."""
+    spec = ALL_INDICATORS[name]
+    settings = lookahead_settings(spec)
+    for params in settings:
+        IndicatorTerm(name=name, params=params)
+    for param, bounds in spec.params.items():
+        values = {params[param] for params in settings if params}
+        assert bounds[1] in values, f"{param} never tried at its maximum"
+        if not (spec.cross_check and param in spec.cross_check.values()):
+            assert bounds[0] in values, f"{param} never tried at its minimum"
+
+
+def test_the_blocked_list_is_exactly_these_four():
+    assert sorted(name for name, spec in ALL_INDICATORS.items() if spec.lookahead) == BLOCKED
+
+
+@pytest.mark.parametrize("name", BLOCKED)
+def test_a_rule_using_a_blocked_indicator_is_refused(name):
+    """Through the whole rule, as JSON, which is how a proposed rule would arrive."""
+    rule = {
+        "name": "peek",
+        "description": "uses an indicator that sees later prices",
+        "entry": {
+            "kind": "leaf",
+            "comparison": {
+                "left": {"kind": "indicator", "name": name},
+                "op": "gt",
+                "right": {"kind": "constant", "value": 0},
+            },
+        },
+        "exit_after_bars": 5,
+    }
+    with pytest.raises(ValidationError, match=f"'{name}' is blocked.*lookahead"):
+        StrategyRule.model_validate(rule)
+    rule["entry"]["comparison"]["left"]["name"] = "OBV"  # the rule is otherwise fine
+    StrategyRule.model_validate(rule)
+
+
+@pytest.mark.parametrize("name", BLOCKED)
+def test_the_verify_script_cannot_reverify_a_blocked_indicator(name, ohlcv):
+    ok, reason = verify_one(ALL_INDICATORS[name], ohlcv)
+    assert ok is False
+    assert reason.startswith("lookahead: ")
+
+
+def test_rewriting_the_generated_file_keeps_the_block():
+    source = render_extended_indicators_module({"VHM": ALL_INDICATORS["VHM"]})
+    assert "verified=False" in source
+    assert "lookahead=True" in source
+
+
+# The check itself must be able to fail, for each way of peeking.
+
+
+def _next_close(close, length=5):
+    return close.shift(-1)
+
+
+def _centered_average(close, length=5):
+    return close.rolling(5, center=True).mean()
+
+
+def _compared_with_all_history(close, length=5):
+    return (close - close.mean()) / close.std()
+
+
+def _peeks_only_at_the_longest_setting(close, length=5):
+    return close.shift(-1) if length == 100 else close.rolling(length).mean()
+
+
+def _peeks_only_in_the_middle(close, length=5):
+    return close.shift(-1) if length == 51 else close.rolling(length).mean()
+
+
+def _honest_average(close, length=5):
+    return close.rolling(length).mean()
+
+
+def _spec(fn) -> IndicatorSpec:
+    return IndicatorSpec(fn=fn, inputs=("close",), params={"length": (2.0, 100.0)})
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        _next_close,
+        _centered_average,
+        _compared_with_all_history,
+        _peeks_only_at_the_longest_setting,
+        _peeks_only_in_the_middle,
+    ],
+)
+def test_the_check_catches_planted_lookahead(fn, ohlcv):
+    ok, reason = verify_no_lookahead(_spec(fn), ohlcv)
+    assert ok is False
+    assert reason.startswith("lookahead: ")
+
+
+def test_the_check_accepts_an_honest_indicator(ohlcv):
+    assert verify_no_lookahead(_spec(_honest_average), ohlcv) == (True, None)
+
+
+def test_an_indicator_that_could_not_be_checked_is_not_accepted(ohlcv):
+    def always_nan(close, length=5):
+        return pd.Series(np.nan, index=close.index)
+
+    ok, reason = verify_no_lookahead(_spec(always_nan), ohlcv)
+    assert ok is False
+    assert "not checked" in reason

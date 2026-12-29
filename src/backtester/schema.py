@@ -92,6 +92,11 @@ class IndicatorTerm(_OffsetTerm):
         spec = ALL_INDICATORS.get(self.name)
         if spec is None:
             raise ValueError(f"unknown indicator {self.name!r}")
+        if spec.lookahead:
+            raise ValueError(
+                f"indicator {self.name!r} is blocked: it uses later prices to compute earlier "
+                "values (lookahead), so a backtest with it would see the future"
+            )
         if not spec.verified:
             raise ValueError(f"indicator {self.name!r} is not verified")
         for pname, pval in self.params.items():

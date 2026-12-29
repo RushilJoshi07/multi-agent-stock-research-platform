@@ -116,6 +116,10 @@ def render_extended_indicators_module(specs: dict[str, IndicatorSpec]) -> str:
     lines = [_MODULE_HEADER]
     for name in sorted(specs):
         spec = specs[name]
+        if spec.lookahead:
+            lines.append(
+                "    # Blocked, Sacred Gate 1: a bar's value changes once later bars are added."
+            )
         lines.append(f'    "{name}": IndicatorSpec(')
         lines.append(f"        fn=ta.{spec.fn.__name__},")
         lines.append(f"        inputs={spec.inputs!r},")
@@ -126,6 +130,8 @@ def render_extended_indicators_module(specs: dict[str, IndicatorSpec]) -> str:
         lines.append(f"        verified={spec.verified!r},")
         lines.append(f"        verified_on={_format_value(spec.verified_on)},")
         lines.append(f"        lib_version={spec.lib_version!r},")
+        if spec.lookahead:
+            lines.append("        lookahead=True,")
         lines.append("    ),")
     lines.append("}")
     lines.append("")

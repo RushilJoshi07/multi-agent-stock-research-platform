@@ -64,7 +64,8 @@ stored directly on the strategy object, so each one gets its own name (`_ind_0`,
 project once kept them in a dictionary. Every day then saw the **last** day's value, and no error
 appeared. One of the imported tests exists for exactly that bug.
 
-This design has a hole, described in section 5.
+This is only safe if an indicator's value for a day doesn't depend on later days. Four of the
+imported ones broke that. Section 5 tells how they were found and blocked.
 
 ### No trades is an answer (`src/backtester/result.py`)
 
@@ -109,10 +110,15 @@ return BASE_ALPHA / max(1, n_tests)
 The usual line for "probably not luck" is p below 0.05. When this is the tenth idea tested, the line
 moves to 0.05 / 10 = 0.005.
 
+**Callers of the luck test need at least `n_tests / 0.05` random runs.** With fewer, even the best
+possible p-value is above the line, so nothing can pass. For 20 ideas that is 400 runs, not the
+default 300.
+
 ### Skipped as routine
 
 - `indicators.py`: 29 hand-checked indicators and their allowed settings.
-- `extended_indicators.py`: a generated list of 193 more, of which 127 are marked usable.
+- `extended_indicators.py`: a generated list of 193 more, of which 123 are usable. Rules can't use
+  the rest, including four that Fathom blocked (section 5).
 - `regime.py`: labels each day as trending or choppy, calm or wild, compared with the previous 252
   trading days.
 - `confidence.py`: gives a range around an average, for example "between 1% and 4% per trade".
@@ -174,30 +180,55 @@ Run on 2026-12-28:
   old luck test gave it the *best possible* p-value, because no number counts as "at least as good
   as" NaN. Tried on the old code with 20 random runs, it gave 1/21 ≈ 0.048, where the real answer
   was 0.57. It now gives no p-value.
-- `make test`: 391 passed. Lint clean.
+- `make test`: 712 passed, including the lookahead check described next. Lint clean.
 
-### Sacred Gate 1, no lookahead: partly proven, with a known hole
+### Sacred Gate 1, no lookahead: a hole found, proved and blocked
 
-What is tested:
+What the imported tests check:
 
 - A rule that asks for tomorrow's price is refused when it is written, and again when it runs.
 - Cheating is visible. A test feeds tomorrow's direction to a strategy on purpose, and its Sharpe
   ratio is above 3. That proves cheating leaves a mark. It doesn't prove cheating is blocked.
 - The day labels in `regime.py` don't change when later days are cut off.
 
-**The hole: four indicators look into the future.** They are `VHM`, `ZIGZAGD`, `ZIGZAGS` and
+**Found.** Four imported indicators looked into the future: `VHM`, `ZIGZAGD`, `ZIGZAGS` and
 `ZIGZAGV`. A zigzag marks a price low as a turning point only after the price has risen again, but
-it writes the mark on the day of the low. Because indicators are calculated over the whole history
-first, the rule sees the mark on that day, before anyone could know.
-
-This was found with a one-off check, which isn't in the test suite. For each of the 156 usable
-indicators, it compared a day's value with and without the later days. The other 152 gave the same
-value at every point checked. On random prices, where nothing should work, a "buy at the zigzag low"
-rule passed the luck test in 7 of 8 tries, with the best p-value possible.
+it writes the mark on the day of the low. `VHM` compares each day's trading volume with how much
+volume varies over the *whole* history, later days included. Indicators are calculated over the
+whole history first, so a rule saw these values on days when nobody could have known them.
 
 They came over marked "verified". In the old project that meant "it runs and reacts to its
-settings", not "it is free of lookahead". They have **not** been fixed in this step. Until they are,
-no result that uses one of these four can be trusted.
+settings". Nobody had checked it for lookahead.
+
+**Proved.** The check is simple: calculate the indicator with the later days cut off, then again
+with all days, and compare every day they share. Before the fix, exactly these four failed:
+
+```
+VHM: bar 856 is -0.2990652121457243 when the data ends at bar 856, but -0.3000919998914679 once later bars are added
+ZIGZAGS: bar 597 is nan when the data ends at bar 600, but 1.0 once later bars are added
+```
+
+The damage is real. On random prices, where nothing should work, a "buy at the zigzag low" rule
+passed the luck test in 7 of 8 tries, with the best p-value possible. **Any result the old project
+got from a rule using one of these four would have been invalid.** I didn't look for such results.
+
+**Blocked.** A rule that names one of them is refused, with this message:
+
+```
+indicator 'VHM' is blocked: it uses later prices to compute earlier values (lookahead), so a backtest with it would see the future
+```
+
+Two things keep it that way:
+
+- A permanent test runs the check on all 152 usable indicators, main and generated. Each is tried
+  at five cut points with the library's own settings, and with its settings at their lowest, middle
+  and highest values. All 152 pass. The same check is also given five indicators built to cheat, and
+  catches each one.
+- The script that marks indicators as verified now runs the check too, so rebuilding the list can't
+  let the four back in.
+
+What this check can't promise: it uses one set of made-up prices and a limited number of settings.
+An indicator that peeks only at a setting in between, or only on unusual prices, would get through.
 
 ### Also not proven
 
@@ -216,11 +247,11 @@ no result that uses one of these four can be trusted.
 versions of itself that sell the same way. The line it has to beat gets stricter with every idea
 tested. And too little evidence is reported as such: no trades means no p-value.
 
-**Can your backtester see the future? (hard)** For rules built from prices and the 29 main
-indicators, I found no way for it to. For the larger generated list, I found four that do, by
-cutting off later data and checking whether earlier values changed. The lesson is that "runs without
-errors" and "safe to use" are different checks, and the imported list had only been given the first.
-The check still has to become a permanent test.
+**Can your backtester see the future? (hard)** It could, through four imported indicators, and I
+found that by cutting off later data and checking whether earlier values changed. They are blocked
+now, and the check is a permanent test over every indicator a rule can use. The lesson is that "runs
+without errors" and "safe to use" are different checks. The honest limit: the check samples settings
+and uses made-up prices, so it is strong evidence, not a proof.
 
 **Why didn't you just use a t-test?** A t-test assumes that results are independent and roughly
 bell-shaped. Daily prices aren't: calm days cluster together, and so do wild ones. Random entries on
@@ -228,10 +259,10 @@ the same real price path need neither assumption.
 
 **What is the weakest part of the luck test?** The number of random runs. With 300, the smallest
 possible p-value is 1/301, about 0.0033. From the 16th idea on, the line is lower than that, so
-nothing can pass. The caller must ask for more runs, and nothing enforces that yet.
+nothing can pass. The caller must ask for at least `n_tests / 0.05` runs, and nothing enforces that
+yet.
 
 ## 7. What comes next
 
 The Phase 1 gate checks the no-trades answer again. Later, the backtest lab and the AI agents call
-this code. Before that, the four indicators must be blocked, and something has to count the tests
-that were run.
+this code. Before that, something has to count the tests that were run.

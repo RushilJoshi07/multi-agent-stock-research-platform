@@ -241,6 +241,9 @@ class IndicatorSpec:
     verified: bool = True
     verified_on: date | None = None
     lib_version: str | None = None
+    # True if a bar's value changes once later bars are added: a rule using it would see the
+    # future (Sacred Gate 1). Such a spec must stay verified=False, so schema.py refuses it.
+    lookahead: bool = False
 
 
 def _core(
