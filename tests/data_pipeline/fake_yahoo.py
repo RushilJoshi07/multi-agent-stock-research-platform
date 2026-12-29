@@ -77,14 +77,6 @@ class FakeTicker:
             raise self.yahoo.info_errors[self.ticker]
         return {"sector": "Technology", "industry": "Software", "regularMarketPrice": 100.0}
 
-    @property
-    def actions(self) -> pd.DataFrame:
-        table = self.history(period="max")
-        if table.empty:
-            return table
-        actions = table[["Dividends", "Stock Splits"]]
-        return actions[(actions != 0).any(axis=1)]
-
     def history(
         self,
         period: str | None = None,

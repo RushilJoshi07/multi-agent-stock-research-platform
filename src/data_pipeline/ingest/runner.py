@@ -66,11 +66,12 @@ def check_corporate_actions(
 ) -> ActionsSummary:
     """Look for new splits and dividends, and rewrite adjusted prices where there are any."""
     summary = ActionsSummary()
+    last_session = last_completed_session(now)
     turns = Turns()
     for ticker in tickers:
         try:
             with turns.next(), session_factory.begin() as session:
-                count = handle_corporate_actions(session, ticker)
+                count = handle_corporate_actions(session, ticker, last_session)
         except Exception as exc:
             summary.failed[ticker] = _reason(ticker, exc)
             continue
@@ -129,7 +130,7 @@ def _ingest_ticker(
 
     due_since = newest + timedelta(days=1) if newest and not refetch else None
     with turns.next():
-        fetched = fetch_prices(ticker, start=due_since or DEFAULT_START)
+        fetched = fetch_prices(ticker, due_since or DEFAULT_START, summary.last_session)
         metadata, metadata_error = _try_metadata(ticker, turns)
 
     missing = missing_sessions(fetched, summary.last_session, due_since)

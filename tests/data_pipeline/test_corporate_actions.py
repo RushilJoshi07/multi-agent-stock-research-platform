@@ -44,7 +44,7 @@ def test_split_detection_and_readjustment(db_session: Session) -> None:
             return_value=FetchedPrices(_bars(raw=400.0, adj=100.0), []),
         ),
     ):
-        assert handle_corporate_actions(db_session, _TICKER) == 1
+        assert handle_corporate_actions(db_session, _TICKER, _SPLIT_DATE) == 1
         db_session.commit()
 
     action = db_session.scalars(select(CorporateActionLog)).one()

@@ -98,7 +98,7 @@ def test_prices_incomplete_days_and_actions(answer: Callable[[Answer], None]) ->
     )
     answer(lambda: SimpleNamespace(text="", json=lambda: data))
 
-    fetched = fetch_prices("AAPL", DAYS[0])
+    fetched = fetch_prices("AAPL", DAYS[0], DAYS[3])
 
     # The 11th has no values at all and the 12th has a price but no volume.
     assert [day.date() for day in fetched.bars.index] == [DAYS[0], DAYS[3]]
@@ -107,14 +107,15 @@ def test_prices_incomplete_days_and_actions(answer: Callable[[Answer], None]) ->
     assert (first["raw_open"], first["raw_close"], first["raw_volume"]) == (400, 400, 1000)
     assert (first["adj_open"], first["adj_close"]) == (100, 100)
 
-    assert fetch_corporate_actions("AAPL") == [
+    assert fetch_corporate_actions("AAPL", DAYS[3]) == [
         {"action_type": "dividend", "action_date": DAYS[1], "value": Decimal("0.25")},
         {"action_type": "split", "action_date": DAYS[3], "value": Decimal("4.0")},
     ]
 
 
 @pytest.mark.parametrize(
-    "fetch", [lambda: fetch_prices("X", DAYS[0]), lambda: fetch_corporate_actions("X")]
+    "fetch",
+    [lambda: fetch_prices("X", DAYS[0], DAYS[3]), lambda: fetch_corporate_actions("X", DAYS[3])],
 )
 @pytest.mark.parametrize(
     ("error", "expected"),
@@ -138,10 +139,24 @@ def test_errors_reach_the_caller(
     assert yf.config.debug.hide_exceptions, "the setting is only changed for our own requests"
 
 
+def test_days_after_the_last_one_asked_for_are_dropped(
+    answer: Callable[[Answer], None],
+) -> None:
+    """The answer holds four days whatever was asked. yfinance itself removes only the newest."""
+    data = chart(closes=[100.0] * 4, volumes=[1000] * 4, adjusted=[100.0] * 4)
+    answer(lambda: SimpleNamespace(text="", json=lambda: data))
+
+    fetched = fetch_prices("AAPL", DAYS[0], last_day=DAYS[1])
+
+    assert [day.date() for day in fetched.bars.index] == DAYS[:2]
+    actions = fetch_corporate_actions("AAPL", last_day=DAYS[1])
+    assert [action["action_type"] for action in actions] == ["dividend"]
+
+
 def test_an_unknown_ticker_is_an_error_not_an_empty_table(
     answer: Callable[[Answer], None],
 ) -> None:
     data = {"chart": {"result": None, "error": {"code": "Not Found", "description": "No data"}}}
     answer(lambda: SimpleNamespace(text="", json=lambda: data))
     with pytest.raises(FetchError, match="No data"):
-        fetch_prices("NOPE", DAYS[0])
+        fetch_prices("NOPE", DAYS[0], DAYS[3])

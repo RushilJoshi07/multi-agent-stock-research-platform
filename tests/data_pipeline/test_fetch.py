@@ -1,7 +1,7 @@
 """The one test that calls the real Yahoo. Imported from the old project (49cc803)."""
 
 import csv
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -29,7 +29,7 @@ def test_data_matches_known_source(db_session: Session) -> None:
 
     for row in known:
         day = date.fromisoformat(row["date"])
-        fetched = fetch_prices(row["ticker"], day, day + timedelta(days=1))
+        fetched = fetch_prices(row["ticker"], day, last_day=day)
         upsert_price_bars(db_session, row["ticker"], fetched.bars)
         db_session.commit()
 

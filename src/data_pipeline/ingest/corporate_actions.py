@@ -19,7 +19,7 @@ def _known_actions(session: Session, ticker: str) -> set[tuple[str, date]]:
     return {(action_type, action_date) for action_type, action_date in rows}
 
 
-def handle_corporate_actions(session: Session, ticker: str) -> int:
+def handle_corporate_actions(session: Session, ticker: str, last_session: date) -> int:
     """Log splits and dividends not seen before and, if there are any, rewrite the ticker's
     adjusted prices. Raw prices are never touched. The caller commits.
 
@@ -29,7 +29,7 @@ def handle_corporate_actions(session: Session, ticker: str) -> int:
     known = _known_actions(session, ticker)
     new_actions = [
         action
-        for action in fetch_corporate_actions(ticker)
+        for action in fetch_corporate_actions(ticker, last_session)
         if (action["action_type"], action["action_date"]) not in known
     ]
     if not new_actions:
@@ -37,7 +37,7 @@ def handle_corporate_actions(session: Session, ticker: str) -> int:
 
     earliest = session.scalar(select(func.min(PriceBar.date)).where(PriceBar.ticker == ticker))
     if earliest:
-        fetched = fetch_prices(ticker, start=earliest)
+        fetched = fetch_prices(ticker, earliest, last_session)
         require_every_stored_day(session, ticker, fetched)
         upsert_price_bars(session, ticker, fetched.bars)
 
