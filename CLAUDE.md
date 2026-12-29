@@ -72,4 +72,8 @@ Read this file, `docs/STATUS.md`, the current phase of `docs/plan.md`, and `git 
 - Python tests: `make test` (uv run pytest; excludes the `gate` and `live` markers)
 - Web tests: `make test-web` · Lint: `make lint`
 - Phase gate: `make gate PHASE=0`
+- Migrations: `make migrate DB=<database> MODE=rehearse|apply`. The real database also needs
+  `CONFIRM=fathom`; rehearse and back up first.
+- Prices by hand: `make nightly`. A stock that stopped trading:
+  `uv run python -m data_pipeline.cli mark-stopped --help`.
 - Tests marked `live` call real external APIs; run them only when asked, never in CI.

@@ -106,13 +106,13 @@ Tonight's download shows what Yahoo changed later:
 | Close | none found (limit: 0.05%) |
 
 For 4 September, an older day, no price had changed. The adjusted columns now hold the final values.
-The raw columns keep the early ones, because they are never rewritten. This matters most for the nightly
-job ([step 11](step-11-nightly-job.md)).
+The raw columns kept the early ones, because at the time they were never rewritten.
+[Step 12](step-12-price-corrections.md) changed that.
 
 **What this doesn't prove:**
 
-- That Yahoo's prices are right. Only NVDA's was compared with another source. Three closes for
-  28 December are for the user to check by hand: AAPL 343.76, JPM 311.42, ORCL 117.71.
+- That all of Yahoo's prices are right. NVDA's was compared with another source, and three closes for
+  28 December were verified against outside sources: AAPL 343.76, JPM 311.42, ORCL 117.71.
 - That PSKY and SKYD are treated as one company. Both histories are stored, so a study across all stocks
   counts Paramount twice before October 2026.
 - The exact last trading days in the table above. They come from search summaries of news reports.
