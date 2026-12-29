@@ -19,8 +19,12 @@ class Base(DeclarativeBase):
 
 
 class PriceBar(Base):
-    """One trading day for one ticker: prices as they traded (raw_*) and adjusted for splits and
-    dividends (adj_*)."""
+    """One trading day for one ticker.
+
+    adj_*: adjusted for splits and dividends, rewritten when a new one appears.
+    raw_*: Yahoo's unadjusted-for-dividends price, as first stored and never rewritten. Yahoo has
+    already adjusted it for splits before that download, so it isn't always the price as traded.
+    """
 
     __tablename__ = "price_bars"
 
