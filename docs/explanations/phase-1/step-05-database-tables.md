@@ -120,7 +120,8 @@ every test needed a database, even pure arithmetic.
 Run on 2026-12-28:
 
 - The tests were written first and failed, because the code didn't exist.
-- `make migrate` built the tables in `fathom`. A dump of the table definitions from the old
+- `make migrate` built the tables in `fathom`. (Since [step 07](step-07-time-zones.md) the command needs the
+  database's name.) A dump of the table definitions from the old
   database and from Fathom's was compared: 85 lines each, **identical**.
 - `make test`: 167 passed. Lint clean.
 - The review found that the first version of two tests couldn't fail. One checked that the tables

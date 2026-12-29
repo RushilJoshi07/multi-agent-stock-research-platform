@@ -113,12 +113,43 @@ Run on 2026-12-28:
   data lines are **identical**, including all 506 per-stock fingerprints. So nothing else moved.
 
 **What went wrong on the way.** Before the real migration I meant to rehearse it inside a
-transaction that would be undone. A mistake in my rehearsal script swallowed the `BEGIN`, so the
-change was really applied, outside Alembic and before the review had finished. The data came out
+transaction that would be undone. Instead the change was really applied, outside Alembic and before
+the review had finished.
+
+The cause was one line in a script I wrote for the occasion. It built the SQL file like this:
+
+```sh
+echo "\timing on"; echo "BEGIN;"; ...the six ALTER statements...; echo "ROLLBACK;"
+```
+
+`\timing on` is a command for `psql`, the Postgres command line. But the shell on this Mac, zsh, reads
+`\t` inside `echo` as a tab. The file therefore began with a tab and `iming on`, followed by `BEGIN;` on
+the next line. To `psql` that is one statement, `iming on BEGIN;`, and it is nonsense. It printed an
+error and **went on**, because by default it doesn't stop at errors. No transaction had started, so
+each `ALTER` took effect at once, and the `ROLLBACK` at the end had nothing to undo. Repeated on an
+empty test database, the same few lines leave a table behind after their `ROLLBACK`.
+
+Three things had to go wrong together: a lost character, a tool that continues after an error, and a
+script that never asked which database it was in. The last one is the one to fix, because the next
+script will have a different bug.
+
+The data came out
 correct. But Alembic's record still said "not migrated", and running the migration on top would
 have shifted every time by hours. I reversed the change in one transaction, proved the tables were
 again identical to the old database in content and definition, waited for the review, and then ran
 the migration normally. A backup from before all of this is in `data/dumps/`.
+
+**What changed because of it** (`src/data_pipeline/db/target.py`):
+
+- A migration must name its database and say whether it is a rehearsal:
+  `make migrate DB=fathom_test MODE=apply`. Before, it used the setting, which is the real one.
+- The real database must be named twice: `make migrate DB=fathom CONFIRM=fathom MODE=apply`.
+- A rehearsal is now built in, `MODE=rehearse`. The transaction is opened in Python before
+  Alembic starts, so Alembic can't commit it. Nobody has to write a rehearsal script again.
+- The mode has no default. In the first version a rehearsal was an extra word, `REHEARSE=yes`. The
+  review pointed out that `make` ignores words it doesn't know, so `REHEARSAL=yes` would have run the
+  migration for real: the same accident again.
+- Migrations started from Python, which means from tests, can never reach `fathom`.
 
 What this doesn't prove: that the old computer's clock was right.
 
