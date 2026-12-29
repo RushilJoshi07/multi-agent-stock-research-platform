@@ -1,20 +1,24 @@
 import uuid
 from collections.abc import Iterator
 
+import pandas as pd
 import pytest
 import redis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, make_url, text
+from sqlalchemy.orm import Session, sessionmaker
 
 from api.main import create_app
 from core.config import get_settings
 from core.db import get_engine, make_engine
 from core.redis import get_redis, make_redis
+from data_pipeline.db.migrate import upgrade_to_head
+from data_pipeline.db.models import Base
+from support import is_test_database, make_synthetic_data
 
 # The old project's Postgres listens on 5432 (docs/decisions/0005). Tests must never reach it.
 OLD_PROJECT_PG_PORT = 5432
-TEST_DB_NAME = "fathom_test"
 
 
 def checked_test_db_url() -> str:
@@ -24,8 +28,8 @@ def checked_test_db_url() -> str:
     port = url.port or OLD_PROJECT_PG_PORT  # no port means libpq's default, 5432
     if port == OLD_PROJECT_PG_PORT:
         pytest.exit(f"DATABASE_URL_TEST uses port {port}, the old project's Postgres. Refusing.")
-    if url.database != TEST_DB_NAME:
-        pytest.exit(f"DATABASE_URL_TEST database is {url.database!r}, not {TEST_DB_NAME!r}.")
+    if not is_test_database(url.database):
+        pytest.exit(f"DATABASE_URL_TEST database is {url.database!r}, not a fathom_test database.")
     return url.render_as_string(hide_password=False)
 
 
@@ -34,10 +38,41 @@ def engine() -> Iterator[Engine]:
     eng = make_engine(checked_test_db_url())
     with eng.connect() as conn:
         current = conn.execute(text("SELECT current_database()")).scalar_one()
-    if current != TEST_DB_NAME:
-        pytest.exit(f"Connected to {current!r}, not {TEST_DB_NAME!r}. Refusing.")
+    if not is_test_database(current):
+        pytest.exit(f"Connected to {current!r}, not a fathom_test database. Refusing.")
     yield eng
     eng.dispose()
+
+
+@pytest.fixture(scope="session")
+def migrated_engine(engine: Engine) -> Engine:
+    """The test database with every migration applied. Tests that need no tables use `engine`,
+    and tests that need no database use neither."""
+    upgrade_to_head(checked_test_db_url())
+    return engine
+
+
+@pytest.fixture
+def session_factory(migrated_engine: Engine) -> sessionmaker[Session]:
+    """Sessions on the test database, with every table emptied first."""
+    tables = ", ".join(table.name for table in Base.metadata.sorted_tables)
+    with migrated_engine.begin() as conn:
+        # Checked again here, next to the one statement that would destroy real data.
+        current = conn.execute(text("SELECT current_database()")).scalar_one()
+        assert is_test_database(current), f"refusing to truncate {current!r}"
+        conn.execute(text(f"TRUNCATE {tables} RESTART IDENTITY"))
+    return sessionmaker(bind=migrated_engine)
+
+
+@pytest.fixture
+def db_session(session_factory: sessionmaker[Session]) -> Iterator[Session]:
+    with session_factory() as session:
+        yield session
+
+
+@pytest.fixture
+def synthetic_data() -> pd.DataFrame:
+    return make_synthetic_data()
 
 
 @pytest.fixture

@@ -12,3 +12,4 @@ reading order. Every commit also has a short note in [commits/](commits/).
 | [02 Commit notes](step-02-commit-notes.md) | Each commit's note is its own file, so parallel branches don't fight over one log. | P2 | `23be043` |
 | [03 Number checker](step-03-number-checker.md) | Code that rejects any number in a report that doesn't match a stored value. | 10 | `68bacdf`, `03bdc7e`, `419c10b`, `e8f9d92`, `22214c6`, `b433732`, `c9f3783`, `5f99f94`, `314bd01`, merge `b744863` |
 | [04 Packages](step-04-packages.md) | The twelve libraries the imported code needs, at the versions its tests passed on. | 1 | `0ba3120` |
+| [05 Database tables](step-05-database-tables.md) | The six empty tables for prices and the S&P 500 list, built by numbered migrations, plus safe test databases. | 2 | see [commits/](commits/) |

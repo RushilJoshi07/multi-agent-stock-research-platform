@@ -6,7 +6,7 @@ UV_BIN ?= $(HOME)/.local/uv/0.12.23
 UV := $(UV_BIN)/uv
 NPM := cd web && PATH="$(NODE24_BIN):$$PATH" npm
 
-.PHONY: up down ps logs test test-web lint gate
+.PHONY: up down ps logs migrate test test-web lint gate
 
 # Start Postgres, Redis, the API and the web app; return once all four are healthy.
 # BUILDX_NO_DEFAULT_ATTESTATIONS=1: the default build-provenance attestation records the build
@@ -24,6 +24,10 @@ ps:
 
 logs:
 	docker compose logs --tail=200
+
+# Bring DATABASE_URL's tables (default: fathom on 5433) up to the newest migration.
+migrate:
+	$(UV) run alembic upgrade head
 
 test:
 	$(UV) run pytest

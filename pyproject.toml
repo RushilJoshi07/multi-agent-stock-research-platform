@@ -52,7 +52,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 markers = [
     "live: calls a real external API; never in CI, run only when asked",
     "gate: phase gate test in tests/gates/, run with make gate PHASE=N",
@@ -63,6 +63,7 @@ addopts = "-m 'not gate and not live' --disable-socket --allow-unix-socket --all
 [tool.ruff]
 line-length = 100
 target-version = "py313"
+src = ["src", "tests"]
 # Python files only. Docs quote partial code lines in ```python blocks, which must not be reformatted.
 include = ["*.py", "*.pyi", "**/pyproject.toml"]
 
