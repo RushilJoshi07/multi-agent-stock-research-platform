@@ -55,7 +55,7 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   CDL_INSIDE are blocked, and HT_TRENDLINE has lost the setting that exposed it.
 - Phase 1, plan steps 5a, 6a and 7a: the price pipeline, the S&P 500 snapshot and the market
   calendar. Merge `34ab81d`.
-- Phase 1, plan step 9: the nightly price job, **not installed**. Commit `2ae374d`.
+- Phase 1, plan step 9: the nightly price job. Commit `2ae374d`. Installed on 2026-12-29.
 - Phase 1, plan step 11: the gate, `make gate PHASE=1`. Commit `ab37b20`.
 - Phase 1, plan step 10: the number checker (`src/fact_check/`, 54 tests), merged from
   `worktree-number-checker` into `phase-1-data-foundation` as `b744863`. Nothing calls it yet. **Phase 3
@@ -70,19 +70,33 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   2026-12-28, and a member list from 2026-12-29. Five companies were bought, and Yahoo no
   longer has their daily prices after 2026-09-08: AES, KVUE, PSKY, TECH, WBD. Explainer: `step-10-catch-up.md`.
 
+- Phase 1, plan step 9, second part: corrections. Commits `e639545`, `c609dcb`, `bbdfab8`, `d0d7b90`.
+  Explainers `step-12-price-corrections.md` and `step-13-stopped-stocks.md`, decision 0010.
+  - Each night the last five sessions are downloaded again and corrected; impossible prices are refused.
+  - AES, KVUE, PSKY, TECH and WBD are marked as stopped, with source; the job leaves them out.
+  - The S&P 500 list is refreshed when it is six days old, if both sources agree.
+  - The one-time repair of days stored too soon: 1,472 values corrected, 34 of them closes.
+  - `make migrate` needs a database and a mode; the significance test says when it can't judge.
+  - Migration 0003 is applied to `fathom`. Backup from before:
+    `data/dumps/fathom_before_price_repair_2026-12-29.dump`.
+- The three closes for 2026-12-28 (AAPL 343.76, JPM 311.42, ORCL 117.71) are verified against outside
+  sources.
+
 ## In progress
-- Phase 1 is **not recorded as passed**. `make gate PHASE=1` passed 11 of 11 on 2026-12-29, but "the
-  nightly job ran by itself" is NOT CHECKED, because the job isn't installed.
+- Phase 1 is **not recorded as passed**: `make gate PHASE=1` passed 12 of 12 on
+  2026-12-29 at 15:28, but "the nightly job ran by itself" is NOT CHECKED yet. The job was installed on
+  2026-12-29 at 15:27, for Monday to Saturday at 19:00.
+- Phase 2 has started early, as a one-time exception (decision 0011 on its branch). It lives on
+  `phase-2-data-sources` and its task branches, in worktrees, with the database `fathom_phase2`. Nothing of
+  it is on this branch or on `main`.
 - Nothing from `phase-1-data-foundation` is on `main`; merging is the user's call.
-- `plans/phase-2-data-sources-proposal.md` is a proposal, not approved.
 
 ## Next
 1. The user reviews pull request 1 and merges `phase-1-data-foundation`
    into `main` with `git merge --no-ff` (CI then runs for the first time on this work).
-2. Settle the nightly job's open points (Known issues), then the user runs `make nightly-install`.
-3. After one night, check that the job ran by itself. Only then record the Phase 1 gate and write the
-   phase summary.
-4. Decide on the Phase 2 proposal.
+2. Check that the nightly job ran by itself. Only then record the Phase 1 gate and write the phase summary.
+3. Delete the two wrong price rows (Known issues).
+4. Review Phase 2 on `phase-2-data-sources`.
 
 Phase 1 "Done when": all imported tests pass; a query shows every S&P 500 ticker's latest price
 is from the last trading day; a backtest with zero trades returns a clean result.
@@ -117,24 +131,24 @@ is from the last trading day; a backtest with zero trades returns a clean result
   download (AAPL 2014-06-06 is stored as 23.06; it traded near 645). Rows stored before a later
   split keep their old scale, so `raw_*` can change scale at that split. Use `adj_*` for returns.
   Before showing a historical "raw" price to a user, decide how to undo the splits.
-- The significance test uses 300 resamples by default, so its smallest possible p-value is 1/301.
-  With the correction for many tests, nothing can pass from the 16th test on. A caller that runs `n`
-  tests needs at least `n / 0.05` resamples, and nothing enforces that yet.
-- The backtester charges a commission only: no spread and no slippage. `load_price_data` has no
-  required end date, so a caller that must not see the future has to pass one.
-- Nightly job, to decide before installing it: (0) 19:00 is too early. Of the bars for 2026-09-08,
-  downloaded 2.6 hours after the close, Yahoo later changed the volume in 457 of 460 and the open, high
-  or low in dozens (closes unchanged). `ingest` never asks for a stored day again, so the early values
-  stay. Recommended: download the last few stored days again each night; (1) a stock that has stopped trading makes every night
-  end in failure, because nothing marks it as gone; (2) the Postgres container has no restart policy,
-  so after a reboot the job probably fails until someone runs `make up`; (3) nothing refreshes the
-  S&P 500 list on a schedule, and the Phase 1 gate refuses a list older than 7 days.
-- Yahoo answers for a stock that has stopped trading with its last quote, shaped like a daily bar, and
-  the pipeline stores it. Four such bars: PSKY 2026-10-22 (wrong: open below low), AES 2026-12-04
-  (unclear), KVUE 2026-10-30 and TECH 2026-12-01 (their real last days). None is in the index now. Recommended: refuse a bar from
-  outside the requested days, or whose open or close is outside its high and low.
-- PSKY became SKYD on 2026-10-06. Both histories are stored, so a study across all stocks counts the
-  company twice before that date.
+- Nothing counts how many trading rules were tested. The significance test runs enough random versions for the
+  count it is given, and says so if it can't judge, but the caller has to supply the count.
+- Backtest results are **before trading costs**: a commission only, no spread and no slippage. Say so with
+  every result until both are added. `load_price_data` has no required end date, so a caller that must not
+  see the future has to pass one.
+- **Two wrong price rows are still in `fathom`**: PSKY 2026-10-22 (open below low) and AES 2026-12-04 (three
+  days after its last trading day). Deleting them was approved, but the permission check blocked it. Every
+  nightly run names both as DOUBTFUL. To delete them:
+  `docker compose exec postgres psql -U fathom -d fathom -c "delete from price_bars where (ticker, date) in
+  (('PSKY', date '2026-10-22'), ('AES', date '2026-12-04'))"`
+- Nightly job: at 19:00 some stocks still have an impossible open (28 of 516 on 2026-09-08). Each is refused and
+  named, the run counts as failed, and the bar comes in the next night.
+- Nightly job: the containers restart by themselves, but only once Docker Desktop runs. Whether it starts at
+  login is unchecked.
+- The stopped stocks lack days that Yahoo no longer has: AES 59, TECH 58, KVUE 37, WBD 19, PSKY 19.
+- HUBB 2021-05-05 has an impossible bar that Yahoo still gives that way.
+- PSKY became SKYD on 2026-10-06. Both histories are stored. `one_ticker_per_company` counts them once; a study
+  across all stocks has to use it.
 - `check-actions` failures are printed, not stored in the database. Until one is repaired, that stock's
   adjusted prices can be on two scales.
 - Phase 6: the old-database guard (`src/core/db_guard.py`) allows port 5432 only for the Compose

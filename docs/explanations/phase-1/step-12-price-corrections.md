@@ -94,8 +94,8 @@ command looks at **when the download runs happened** instead.
   needs no guess.
 - **Refuse, don't repair.** An open of 9.26 below a low of 9.775 could be "fixed" by lowering the low. Then
   Fathom would hold a number nobody ever reported.
-- **No tolerance for "nearly possible" prices.** On 8 September, 21 stocks had an open slightly outside
-  their range. A tolerance would have let those in. The cost is honest: such a stock has no price that
+- **No tolerance for "nearly possible" prices.** On 8 September, 28 stocks had an open or close slightly
+  outside their range. A tolerance would have let those in. The cost is honest: such a stock has no price that
   evening, and gets one on a later run.
 - **Keep the changed closes only, not every version of every value.** Closes are what decisions and returns
   use. The rest is counted.
@@ -106,3 +106,46 @@ command looks at **when the download runs happened** instead.
   what came before.
 - **Provisional data.** Numbers published before they are final. Economic statistics work the same way.
 
+## 5. Verification
+
+**The one-time repair on the real prices**, 2026-12-29, took 8 minutes for 512 stocks:
+
+| | |
+| --- | --- |
+| Days stored too soon | 2026-08-17, 2026-09-08, 2026-12-28 |
+| Values corrected | 1,472 |
+| Closes among them | 34 |
+| Impossible bars before / after | 32 / 2 |
+
+- 32 of the 34 closes belong to two stocks that split later, Corteva and Sandisk. Sandisk's 1,737.99 from 8
+  September is now 217.25, because one old share became eight in November.
+- The other two moved by half a cent: PTC and United Airlines.
+- The two impossible bars left are Hubbell's from 2021, which Yahoo still gives that way, and PSKY's from 22
+  October. The PSKY one is to be deleted by a person ([step 13](step-13-stopped-stocks.md)).
+
+**Tests** on the real test database cover each rule above, among them: a split seen on its own morning, a
+dividend applied late, a history that can't be rewritten, a failed rewrite that must not be forgotten, and a
+one-cent change on an expensive stock. Twelve rules of steps 12 and 13 were also
+broken on purpose, one at a time; a test failed for each.
+
+**What this doesn't prove:**
+
+- That Yahoo is finished after five trading days. Nobody publishes that.
+- How many stocks will have an impossible price at 19:00. On 8 September it was 28 of 516, 2.6 hours after
+  the close. Such a stock is reported as missing that evening and comes in the next night.
+
+## 6. Interview defense
+
+**Why not just run the job at midnight?** Yahoo might still change something, and the Mac is more likely to be
+asleep. A second look works at any hour.
+
+**Doesn't rewriting stored prices break reproducibility? (hard)** Yes, for the price table alone. A decision made
+last Tuesday may have seen a volume that has changed since. That is why every changed close is logged, and why
+the decision log in Phase 3 will store the prices each decision really used.
+
+**What if the correction itself is wrong?** Then the next night corrects it back, for five sessions. A close that
+jumps back and forth is visible in `close_changes`.
+
+## 7. What comes next
+
+[Step 13](step-13-stopped-stocks.md): stocks that will never have a new price.
