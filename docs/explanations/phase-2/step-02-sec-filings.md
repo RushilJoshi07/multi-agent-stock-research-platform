@@ -90,12 +90,30 @@ would no longer match the report. Instead the figure carries a note: "since the 
 - 1,163 tests passed on this branch. The tests use real answers from the SEC, shortened.
 - Rules were broken on purpose, 16 in the last round. The tests caught 15, and a new test catches the last.
 - Two code reviews. The first found the Oracle figure from 2018. The second found that a doubt could hide a good figure.
-COVERAGE
+- All 503 members of the S&P 500 were then fetched in about 8 minutes: about 1,000 requests, and no failure.
+
+**How many of the 503 have each figure in their newest report** (2026-12-29):
+
+| Figure | Companies | Figure | Companies |
+| --- | --- | --- | --- |
+| Revenue | 460 | Cash | 395 |
+| Earnings per share (diluted) | 454 | Operating profit | 359 |
+| Earnings per share (basic) | 451 | Long-term debt | 240 |
+| Equity | 440 | Short-term debt | 214 |
+| Net income | 437 | Gross profit | 181 |
+| | | Total debt | 54 |
+
+For 32 companies, many of them utilities and real estate companies, the SEC has no figures from the newest report yet. That
+alone keeps every figure below 472. We looked for those report numbers in the SEC's raw answers, and they aren't there.
 
 **Known gaps:**
 
 - JPMorgan has no gross profit, operating profit, cash or debt under the accepted labels. Banks report differently.
-- The SEC had no figures from Duke Energy's last two quarterly reports. The program says so.
+- **Total debt is known for only 54 of 503 companies.** 251 more give it only in parts. An agent can't compare debt across
+  companies with this.
+- **A company that gets a new SEC number loses its past.** Exxon Mobil, BlackRock and Sysco are now under a new holding
+  company. Exxon has 2 reports here, BlackRock 9 and Sysco none. Their older reports are under the old number, which
+  somebody has to look up and write down, with a source, as was done for Skydance.
 - Oracle's gross profit for 2015 to 2018 is probably only a part of the company. It is stored as the SEC gives it.
 - A company with *some* rent and no label for the total isn't caught.
 - Skydance's two reports from before its merger are all zeros, from an empty company. They carry a note.

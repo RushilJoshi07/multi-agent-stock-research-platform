@@ -14,4 +14,4 @@ note in [commits/](commits/).
 | [02 Company reports](step-02-sec-filings.md) | Eleven figures from the SEC, each with its report and the moment it was public. | 3 | `93b7530`, `5855c73`, `5624e0f`, merge `c16a83b` |
 | [03 News](step-03-news.md) | Headlines from Finnhub, and why "no news" and "no answer" are kept apart. | 4 | `e348181`, `6a3d988`, `d14ca03`, merge `e8f9753` |
 | [04 Alpaca](step-04-alpaca.md) | Quotes, positions, and one careful way to send a practice order, which nothing uses yet. | 5 | `0635578`, `76a2737`, `9ddbda1`, `83e7dd7`, merge `826565b` |
-| [05 Real answers and the gate](step-05-gate.md) | Five companies fetched for real, and the checks before Phase 3. | 6, 7 | see `git log`: "Phase 2 step 7" |
+| [05 Real answers and the gate](step-05-gate.md) | Five companies fetched for real, and the checks before Phase 3. | 6, 7 | `eb9146a` |
