@@ -95,10 +95,12 @@ def test_the_time_of_a_cached_answer_is_when_it_was_fetched(
     with session_factory.begin() as session:
         session.execute(text("DELETE FROM news_article_tickers"))
         session.execute(text("DELETE FROM news_articles"))
+    before_the_second_run = now()
     fetch(session_factory, news_client, cache_for=hour)
     [row], [asked] = table(session_factory, NewsArticle), questions(session_factory)
     assert (row.fetched_at, row.fetch_id, len(finnhub.asked)) == (asked.fetched_at, asked.id, 1)
-    assert row.stored_at > row.fetched_at
+    # Both by this computer's clock. stored_at is the database's, which can be a little behind.
+    assert row.fetched_at < before_the_second_run
 
 
 def test_one_article_about_two_stocks_is_one_row_and_two_links(

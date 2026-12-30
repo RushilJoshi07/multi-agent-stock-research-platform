@@ -1,6 +1,6 @@
 # Fathom status
 
-Last updated: 2026-12-30 · by: Claude Code, on branch `phase-1-data-foundation`
+Last updated: 2026-12-30 · by: Claude Code, on branch `phase-2-data-sources`
 
 **Current phase:** 1 — Import the foundations. (Phase 0 gate passed 2026-10-24.)
 
@@ -94,20 +94,27 @@ Last updated: 2026-12-30 · by: Claude Code, on branch `phase-1-data-foundation`
   - 496 of 512 prices were stored. 16 were refused, because Yahoo's open was outside the day's own range.
   - Yahoo corrected all 16 between 21:22 and 21:37. A run by hand at 21:37 stored them (run `7cc3a173`, exit
     code 0). A run by hand doesn't count for this condition.
-- Phase 2 has started early, as a one-time exception (decision 0011 on its branch). It lives on
-  `phase-2-data-sources` and its task branches, in worktrees, with the database `fathom_phase2`. Nothing of
-  it is on this branch or on `main`.
-- Nothing from `phase-1-data-foundation` is on `main`; merging is the user's call.
+- `phase-1-data-foundation` is on `main` since 2026-12-30: the user merged pull request 1 as `c1a257a`. The main folder is on
+  `main`, and the scheduled price job runs from it, with both start times loaded. The branch is kept for now.
+- Phase 2 has started early, as a one-time exception (decision 0011). It lives on `phase-2-data-sources`, in a worktree,
+  with the database `fathom_phase2`. Nothing of it is on `main`.
 
 ## Phase 2 (only on `phase-2-data-sources`, not reviewed by the user, **not recorded as passed**)
 - Plan steps 1 and 2: the "what was known when" rules, ten tables (migration 0004), one shared way to ask a source.
   Commits `63165d7`, `1c33cce`, `a3c01a3`. Decisions 0011 and 0012.
 - Plan step 3, SEC: merge `c16a83b`. Step 4, Finnhub: merge `e8f9753`. Step 5, Alpaca: merge `826565b`.
 - Plan step 6: ORCL, JPM, SNDK, VYLR and SKYD fetched for real into `fathom_phase2`: SEC figures, 482 news articles, five
-  quotes. The paper account is empty. No order was ever sent. SEC figures of all 503 S&P 500 members are stored too.
-- Plan step 7: `make gate PHASE=2`, commit `eb9146a`: 13 passed, 0 skipped, on 2026-12-29. Only a person can check two things:
-  - three Oracle figures against the report on sec.gov: **PASS**, by the user, 2026-12-30;
-  - one paper order: **NOT CHECKED**. `make first-paper-order`, run by the user only.
+  quotes. SEC figures of all 503 S&P 500 members are stored too.
+- Plan step 7: `make gate PHASE=2`, commit `eb9146a`: 13 passed, 0 skipped, on 2026-12-29. Only a person could check two things, and the
+  user did both on 2026-12-30:
+  - three Oracle figures against the report on sec.gov: **PASS**;
+  - one paper order: **PASS**. Order `fathom-52fc1dc0-425a-472a-a831-6f5b48504974`, buy 1 ORCL, limit 50, day, at 13:30 New York
+    time. Stored as intended, sending, pending_new. The repeated number was refused (HTTP 422, code 40010001, "client_order_id
+    must be unique"), and an unknown number answered 404.
+- `make gate PHASE=2` on 2026-12-30: 15 passed, 0 skipped, every condition met. **Not recorded as passed until Phase 1 is.**
+- How an order ended: `make paper-order-status ORDER=<number>` asks Alpaca and stores a change. It can't send, change or cancel.
+  The order's last stored status is `pending_new`. To record how it ended, after 16:00 New York time on 2026-12-30:
+  `make paper-order-status ORDER=fathom-52fc1dc0-425a-472a-a831-6f5b48504974`, in the Phase 2 worktree.
 - Fewer gaps in the figures (migration 0005, table `debt_totals`): total debt calculated by Fathom, labels accepted for some
   companies, earlier SEC numbers. Code review done twice.
   All 503 companies fetched again on 2026-12-30. Explainer: `step-06-fewer-gaps.md`, with the numbers before and after.
@@ -118,27 +125,30 @@ Last updated: 2026-12-30 · by: Claude Code, on branch `phase-1-data-foundation`
 - Of 503 companies, the newest report gives revenue for 461, net income for 463, equity for 455, cash for 422, gross profit
   for 182, and total debt for 172 (54 reported, 118 calculated by Fathom).
   32 companies have no figures from their newest report at the SEC itself.
-- In 1,818 older reports of 100 companies (filed 2009 to 2022), a revenue that wasn't found has no row at all, instead of a row
-  that says "missing". Fathom reads only the newest part of the SEC's list of filings, so it doesn't know those reports' own
-  period. BlackRock's revenue before 2016 is one case. Other figures weren't counted. Fix before a backtest uses old figures.
+- Older reports now say which figures they lack: 1,879 are marked as having no revenue that Fathom accepts, from 2009 to 2022.
+  One report can't be marked, because its period isn't clear (LyondellBasell's 10-K of 2012-02-29). Another 139 have no figures
+  at the SEC's data service and no row: 42 from before 2010, and 59 from 2026.
+- "Missing" can also mean a label that Fathom doesn't accept. BlackRock's revenue before 2016 is under
+  `RevenuesExcludingInterestAndDividends`.
 - A company that gets a new SEC number looks new until its earlier number is written into `EARLIER_NUMBERS`, with a source. Done
   for Exxon Mobil, BlackRock and Sysco.
 - The 44 entries in `company_labels.py` were read by Claude Code, not checked by the user. Calculated debt totals were compared
   with the balance sheet only for the newest report of each company.
-- `test_the_time_of_a_cached_answer_is_when_it_was_fetched` compares the Mac's clock with the database's. It failed once on
-  2026-12-30, by 18 milliseconds.
-- Not confirmed at Alpaca: that a repeated order number is refused; the 404 for an unknown number; how a position or an order
-  looks; how BRK.B is written. Orders wait 10 minutes before a second try; the 10 minutes are a guess.
+- 19 tests of the data sources fail if the database's clock is ahead of the Mac's (tried with 50 milliseconds). They ask what is
+  known "now" by the Mac's clock, right after a row was stored by the other. Not seen in a normal run. The one test that failed
+  with the database's clock behind is fixed.
+- Not confirmed at Alpaca: whether a number stays refused after its order has ended; how a position or a filled order looks;
+  how BRK.B is written. Orders wait 10 minutes before a second try; the 10 minutes are a guess.
 - Not confirmed at Finnhub: the most articles in one answer (179 seen), the time zone of its days, the exact edge of one year.
 - Test databases: `fathom_test` belongs to Phase 1 (migration 0003). On this branch, put
   `DATABASE_URL_TEST=...fathom_test_a`, `_b` or `_c` in front of every pytest or gate command, until this branch is merged.
+  Without it, Phase 1's tests and gate stop working. That happened on 2026-12-30 and was repaired: `fathom_test` is at 0003
+  again, with eleven empty tables of this branch parked in its schema `phase2_parked`.
 
 ## Next
-1. The user reviews pull request 1 and merges `phase-1-data-foundation`
-   into `main` with `git merge --no-ff`. CI on the pull request is green.
-2. After one good scheduled run (the first is due on 2026-12-30 at 23:30), record the Phase 1 gate and write the
-   phase summary.
-3. Review Phase 2 on `phase-2-data-sources`.
+1. After one good scheduled run (the first is due on 2026-12-30 at 23:30), record the Phase 1 gate and write the phase summary.
+2. Then record the Phase 2 gate, and write its summary.
+3. The user reviews the pull request of `phase-2-data-sources`.
 
 Phase 1 "Done when": all imported tests pass; a query shows every S&P 500 ticker's latest price
 is from the last trading day; a backtest with zero trades returns a clean result.
