@@ -9,7 +9,7 @@ Two things made the nightly job fail for reasons that weren't failures:
 1. **Companies that no longer trade.** AES was bought. No new price will ever come, so the job failed for it
    every night. Now a person records its last trading day, and the job leaves it out.
 2. **An ageing member list.** The Phase 1 gate refuses an S&P 500 list older than 7 days, and nothing
-   refreshed it. Now the job does, when the list is 6 days old.
+   refreshed it. Now the job does, when the list is 4 days old.
 
 It never decides **by itself** that a company is gone. And marking a stock deletes nothing.
 
@@ -62,14 +62,17 @@ raised a different kind, which would have cost that night's prices. The error is
 WARNING, together with the list's age.
 
 The list comes from two sources, Wikipedia and the holdings of the SPY fund. A person can look at a
-difference; a job at 19:00 can't. So the job stores a new list only if both agree, and otherwise keeps the
+difference; a job at night can't. So the job stores a new list only if both agree, and otherwise keeps the
 old one and warns.
 
 ## 3. Decisions and rejected alternatives
 
 - **A person marks a stock, not code.** "No price for three days" also describes a Yahoo problem. A stock
   that drops out silently is worse than a job that complains.
-- **6 days, not 7.** With 7, the list would be refreshed on the day the gate already refuses it.
+- **4 days, not 6 or 7.** The gate refuses a list that is 7 days old, and nothing runs between Saturday 07:30 and
+  Monday 23:30. It was 6 at first. Then a list stored on a Monday night was due on Sunday, when nothing runs, and was
+  renewed on the next Monday night at the very moment it expired. If the Mac was asleep then, the gate failed. With 4, every
+  list is renewed at least a day before that. A test walks through all ten run times of a week.
 - **A stopped stock that is still in the newest list is a warning, not a failure.** The index provider can
   be a few days late, or another company may have been given the ticker.
 

@@ -1,6 +1,7 @@
 # 0010 · Recent prices are downloaded again and corrected, raw values included
 
-Date: 2026-12-29 · Status: approved · Changes: the rule that raw prices are never rewritten
+Date: 2026-12-29 · Status: approved, start times changed on 2026-12-30 (last section) · Changes: the rule that raw
+prices are never rewritten
 
 ## Context
 Yahoo keeps changing a day's numbers for hours after the market closes. The old project downloaded
@@ -11,7 +12,7 @@ Yahoo keeps changing a day's numbers for hours after the market closes. The old 
 - 21 stocks had an open outside their own high and low, which can't happen;
 - no close had changed.
 
-The nightly job runs at 19:00, three hours after the close, so it meets the same early numbers. It
+The nightly job ran at 19:00, three hours after the close, so it met the same early numbers. It
 never asked for a stored day again, so they would have stayed for good.
 
 ## Decision
@@ -39,8 +40,9 @@ only 17 August would leave 223 between neighbours near 1,780. Correcting everyth
 one single change of scale.
 
 ## Options rejected
-- **Run the job later in the evening.** It means guessing when Yahoo is finished, and nobody
-  publishes that time. A second look the next day doesn't depend on a guess.
+- **Only run the job later in the evening, without a second look.** It means guessing when Yahoo is
+  finished, and nobody publishes that time. A second look the next day doesn't depend on a guess.
+  (A later start *as well as* the second look was chosen on 2026-12-30, below.)
 - **Correct only the adjusted prices.** Raw high and low would stay wrong for good.
 - **Keep every version of every price.** Exact, but it multiplies two million rows. The changed
   closes are the part worth keeping, and they are logged.
@@ -65,5 +67,23 @@ There is now one measured evening. At 19:00, 16 of 512 stocks had an impossible 
 between 21:22 and 21:37. A run at 21:37 changed 1,936 values, three of them raw closes, each by half a cent.
 So "no close had changed" above doesn't hold for every evening.
 
-The decision stands until the user changes it. The second look would stay either way. A later start would only
-add fewer refused prices.
+## Changed on 2026-12-30: two start times instead of 19:00
+Decided by the user, after that evening. The job now runs twice for each trading day, New York time:
+
+| Run | Days | Why |
+| --- | --- | --- |
+| 23:30 | Monday to Friday | Two hours after the one evening on which the correction was timed |
+| 07:30 | Tuesday to Saturday | Picks up what Yahoo corrected overnight, before the next market day opens |
+
+- Both runs are the same job. The morning run's last finished trading day is normally the day before, so it repeats the
+  evening's work and stores what was refused then.
+- Points 1 to 6 above stay as they are. The five days are still downloaded again in every run.
+- **"The nightly job ran by itself"** (Phase 1 gate) is met by either run, if it started from the schedule, ended
+  with exit code 0 and left every active stock up to date. A failed evening followed by a good morning counts.
+- Rejected: **only 23:30.** It rests on one measured evening, and a later correction would leave a stock without
+  its price for a whole day. Rejected: **only 07:30.** The day's prices would be missing all evening, and a failed
+  run would have no second chance before the market opens.
+- Cost: Yahoo is asked about every stock twice per trading day. It's free, and takes 9 to 15 minutes each time.
+- The S&P 500 list is now refreshed at 4 days instead of 6, because nothing runs between Saturday 07:30 and Monday
+  23:30, and the gate refuses a list of 7 days.
+- The schedule follows the Mac's own clock. It is New York time only as long as the Mac is set to it.

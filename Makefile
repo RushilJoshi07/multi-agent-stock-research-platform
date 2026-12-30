@@ -68,8 +68,10 @@ NIGHTLY_PLIST := sed -e 's|@REPO@|$(CURDIR)|g' -e 's|@HOME@|$(HOME)|g' ops/launc
 nightly-plist:
 	@$(NIGHTLY_PLIST)
 
-# Schedule it on this Mac, Monday to Saturday at 19:00. Only a person runs this, from the main
-# checkout and after the merge: the job runs whatever code is checked out here at 19:00.
+# Schedule it on this Mac: Monday to Friday at 23:30, and the morning after at 07:30, Tuesday to
+# Saturday, for prices Yahoo corrected overnight. Both are the Mac's clock, meant to be New York
+# time. Only a person runs this, or says so, from the main checkout: the job runs whatever code is
+# checked out here at those times.
 # Already scheduled? The last line then fails. Stop the old one first, when it isn't running:
 # launchctl bootout gui/<your user id>/com.fathom.nightly-prices
 nightly-install:

@@ -21,7 +21,7 @@ from data_pipeline.fetch.client import FetchError
 from data_pipeline.ingest.runner import DEFAULT_START, ingest_daily
 from data_pipeline.ingest.upsert import upsert_metadata
 from data_pipeline.universe import all_tickers
-from data_pipeline.universe_snapshot import take_snapshot
+from data_pipeline.universe_snapshot import refresh_is_due, take_snapshot
 
 Sessions = sessionmaker[Session]
 PAGE = (Path(__file__).parent / "fixtures" / "wikipedia_sp500_handmade.html").read_text()
@@ -252,20 +252,27 @@ def test_the_nightly_job_refreshes_an_old_list_and_backfills_the_new_member(
 def test_a_recent_list_is_not_asked_for_again(
     week_old_list: Sessions, web: Web, monday_evening: datetime
 ) -> None:
-    saturday = monday_evening - timedelta(days=2)
-    cli.main(["nightly"], now=saturday, session_factory=week_old_list)
+    thursday = monday_evening - timedelta(days=4)  # the list is from Monday
+    cli.main(["nightly"], now=thursday, session_factory=week_old_list)
     assert web.headers == []
     assert len(members(week_old_list)) == 1
 
 
-def test_the_list_never_gets_older_than_the_gate_allows(
-    week_old_list: Sessions, web: Web, monday_evening: datetime
+@pytest.mark.parametrize("taken", range(10))
+def test_a_scheduled_run_renews_the_list_a_day_before_the_gate_refuses_it(
+    week_old_list: Sessions, web: Web, monday_evening: datetime, taken: int
 ) -> None:
-    """The job doesn't run on Sundays. Waiting for a full seven days would leave a list stored on a
-    Monday evening too old by the next one."""
-    six_days_later = monday_evening - timedelta(days=1)
-    cli.main(["nightly"], now=six_days_later, session_factory=week_old_list)
-    assert len(members(week_old_list)) == 2
+    """The gate refuses a list that is seven days old. Whichever scheduled run stored the list, a
+    later one has to renew it with a day to spare: the Mac may be asleep, or a source may fail.
+    Nothing runs between Saturday 07:30 and Monday 23:30."""
+    monday = monday_evening.replace(hour=0)
+    week = [monday + timedelta(days=day, hours=23, minutes=30) for day in range(5)]
+    week += [monday + timedelta(days=day, hours=7, minutes=30) for day in range(1, 6)]
+    stored_at = sorted(week)[taken]
+    take_snapshot(stored_at, week_old_list)
+    later = sorted(run + timedelta(weeks=n) for run in week for n in (0, 1))
+    renewed = next(r for r in later if r > stored_at and refresh_is_due(r, week_old_list))
+    assert renewed - stored_at <= timedelta(days=6)
 
 
 def test_if_the_sources_disagree_the_old_list_stays_and_the_job_warns(

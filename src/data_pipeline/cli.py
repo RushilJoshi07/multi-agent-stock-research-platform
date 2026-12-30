@@ -4,7 +4,7 @@
   refetch            fetch the whole history again and rewrite the adjusted prices
   check-actions      look for new splits and dividends, and rewrite adjusted prices where needed
   universe-snapshot  store today's S&P 500 members; the next ingest fetches the new ones
-  nightly            refresh the S&P 500 list if it is six days old, ingest, download the last five
+  nightly            refresh the S&P 500 list if it is four days old, ingest, download the last five
                      sessions again and correct them, check-actions, then list S&P 500 members with
                      no new price
   repair-early-prices  download again every day since the first one that was stored less than 24

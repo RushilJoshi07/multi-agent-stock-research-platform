@@ -6,7 +6,8 @@
 Run with `make gate PHASE=1`. Condition 2 reads the real `fathom` database, read-only. On a trading
 day it needs that day's prices from two hours after the close, so in the evening run `make nightly`
 first. Not here:
-- "the nightly job ran by itself", which only a real night can show (see the step 11 explainer);
+- "the nightly job ran by itself", which only a real night can show. Either scheduled run counts,
+  23:30 or 07:30, if it exits 0 with every active stock up to date (docs/decisions/0010);
 - the one imported test that calls Yahoo. The gate checks only that it still exists.
 """
 

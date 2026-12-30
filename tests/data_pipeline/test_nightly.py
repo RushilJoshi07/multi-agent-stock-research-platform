@@ -103,6 +103,26 @@ def test_a_missed_friday_is_made_up_on_saturday(
     assert set(newest_dates(tracked).values()) == {date(2026, 11, 13)}
 
 
+def test_the_morning_run_stores_a_price_that_was_refused_the_evening_before(
+    tracked: Sessions, yahoo: FakeYahoo, week: list[date], monday_evening: datetime
+) -> None:
+    """AAA opens below the day's low, which can't be real. By the next morning Yahoo has put it
+    right. Monday 23:30 fails and names it, Tuesday 07:30 is a good run for the same session."""
+    for ticker in TICKERS:
+        yahoo.add(ticker, week)
+    yahoo.tables["AAA"].loc[str(week[-1]), "Open"] = 99.0
+    evening = run_nightly(monday_evening + timedelta(hours=4, minutes=30), tracked)
+    assert (evening.ok, list(evening.ingest.failed), list(evening.stale)) == (
+        False,
+        ["AAA"],
+        ["AAA"],
+    )
+    yahoo.tables["AAA"].loc[str(week[-1]), "Open"] = 100.0
+    morning = run_nightly(monday_evening + timedelta(hours=12, minutes=30), tracked)
+    assert (morning.ok, morning.last_session) == (True, week[-1])
+    assert set(newest_dates(tracked).values()) == {week[-1]}
+
+
 def test_a_new_dividend_is_handled_the_same_night(
     tracked: Sessions, yahoo: FakeYahoo, week: list[date], monday_evening: datetime
 ) -> None:
@@ -165,8 +185,9 @@ def test_no_tracked_tickers_is_an_error_not_a_quiet_success(
         run_nightly(monday_evening, session_factory)
 
 
-def test_the_launchd_job_runs_make_nightly_monday_to_saturday_at_19() -> None:
-    """`make nightly-plist` prints the file that `make nightly-install` would install."""
+def test_the_launchd_job_runs_make_nightly_late_and_again_the_next_morning() -> None:
+    """`make nightly-plist` prints the file that `make nightly-install` would install. Monday to
+    Friday at 23:30, and the morning after each of them at 07:30."""
     printed = subprocess.run(
         ["make", "-s", "nightly-plist"], cwd=ROOT, capture_output=True, check=True
     ).stdout
@@ -177,7 +198,8 @@ def test_the_launchd_job_runs_make_nightly_monday_to_saturday_at_19() -> None:
         *("/usr/bin/make", "-C", str(ROOT), "nightly"),
     ]
     assert [(t["Weekday"], t["Hour"], t["Minute"]) for t in job["StartCalendarInterval"]] == [
-        (day, 19, 0) for day in range(1, 7)
+        *((day, 23, 30) for day in range(1, 6)),
+        *((day, 7, 30) for day in range(2, 7)),
     ]
     assert job["StandardOutPath"].startswith(str(Path.home()))
     assert not job.get("RunAtLoad"), "installing it must not start a download"
