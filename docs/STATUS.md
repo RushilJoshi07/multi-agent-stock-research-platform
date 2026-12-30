@@ -66,7 +66,7 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
      alone, the scan trusts invented claims.
   3. Reports use digits, not number words. "Fifty-two percent" is invisible to the scan.
 
-- Phase 1, plan step 8: the catch-up. `fathom` holds 2,053,199 bars for 517 tickers, 2010-01-04 to
+- Phase 1, plan step 8: the catch-up. `fathom` holds 2,053,197 bars for 517 tickers, 2010-01-04 to
   2026-12-29, and a member list from 2026-12-29. Five companies were bought, and Yahoo no
   longer has their daily prices after 2026-09-08: AES, KVUE, PSKY, TECH, WBD. Explainer: `step-10-catch-up.md`.
 
@@ -79,6 +79,8 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   - `make migrate` needs a database and a mode; the significance test says when it can't judge.
   - Migration 0003 is applied to `fathom`. Backup from before:
     `data/dumps/fathom_before_price_repair_2026-12-29.dump`.
+- Phase 1, plan step 9: two wrong price rows deleted from `fathom` on 2026-12-29, PSKY 2026-10-22 (open below
+  low) and AES 2026-12-04 (three days after its last trading day). Both are in the backup named above.
 - The three closes for 2026-12-28 (AAPL 343.76, JPM 311.42, ORCL 117.71) are verified against outside
   sources.
 
@@ -122,8 +124,7 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
    into `main` with `git merge --no-ff`. CI on the pull request is green.
 2. Decide when the nightly job starts. At 19:00 it will probably fail most evenings; 23:30 is proposed (Known issues).
    After one good run that started by itself, record the Phase 1 gate and write the phase summary.
-3. Delete the two wrong price rows (Known issues).
-4. Review Phase 2 on `phase-2-data-sources`.
+3. Review Phase 2 on `phase-2-data-sources`.
 
 Phase 1 "Done when": all imported tests pass; a query shows every S&P 500 ticker's latest price
 is from the last trading day; a backtest with zero trades returns a clean result.
@@ -163,11 +164,6 @@ is from the last trading day; a backtest with zero trades returns a clean result
 - Backtest results are **before trading costs**: a commission only, no spread and no slippage. Say so with
   every result until both are added. `load_price_data` has no required end date, so a caller that must not
   see the future has to pass one.
-- **Two wrong price rows are still in `fathom`**: PSKY 2026-10-22 (open below low) and AES 2026-12-04 (three
-  days after its last trading day). Deleting them was approved, but the permission check blocked it. Every
-  nightly run names both as DOUBTFUL. To delete them:
-  `docker compose exec postgres psql -U fathom -d fathom -c "delete from price_bars where (ticker, date) in
-  (('PSKY', date '2026-10-22'), ('AES', date '2026-12-04'))"`
 - **Nightly job: 19:00 is too early.** Some stocks still have an impossible open then (16 of 512 on 2026-12-29).
   Each is refused and named, the run counts as failed, and the bar comes in the next night. Measured on
   2026-12-29: all 16 were corrected together, between 21:22 and 21:37. On 2026-12-28, prices stored at 23:57 had none.
