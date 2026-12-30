@@ -123,10 +123,25 @@ failed on the first version: the prices stayed on two scales, 100 and 99.
 close were still changed by Yahoo later ([step 10](step-10-catch-up.md), section 5). The job now downloads
 the last five sessions again each night ([step 12](step-12-price-corrections.md)).
 
+**The first scheduled run**, 2026-12-29. It started by itself at 19:00:07 and took 9 minutes, but it wasn't a
+good run:
+
+- 496 of 512 prices were stored. The other 16 were refused, because Yahoo's opening price was outside the
+  day's own range. Example: Merck opened at 137.50, but the lowest price of the day was given as 137.54.
+- So the job ended as failed and named all 16. That is what it should do: a missing price is reported, not hidden.
+- I then asked Yahoo for those 16 every 15 minutes, without storing anything. They stayed wrong until 21:22 and
+  were all right at 21:37. Merck's low was now 137.50.
+- A run by hand at 21:37 stored the 16 and changed 1,936 values that were already stored. Two new dividends
+  account for some of them. Three raw closes moved by half a cent.
+
+So the schedule works, but 19:00 is too early for a complete run. A later start is proposed in STATUS.md and
+not decided.
+
 **What this doesn't prove:**
 
-- That the schedule works. Starting the job by hand says nothing about that. The gate can't test it, so
-  STATUS.md records the first run that started by itself.
+- That a scheduled run can finish without a failure. None has yet. Starting the job by hand says nothing about that,
+  so STATUS.md keeps this condition NOT CHECKED.
+- That Yahoo is always finished by 21:37. That is one evening.
 - That it survives a restart of the Mac. The containers now have a restart policy
   (`unless-stopped`), but that works only once Docker Desktop itself is running, and whether it starts
   at login is unchecked. The next good run fetches the missed days.

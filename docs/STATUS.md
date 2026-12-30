@@ -66,8 +66,8 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
      alone, the scan trusts invented claims.
   3. Reports use digits, not number words. "Fifty-two percent" is invisible to the scan.
 
-- Phase 1, plan step 8: the catch-up. `fathom` holds 2,052,687 bars for 517 tickers, 2010-01-04 to
-  2026-12-28, and a member list from 2026-12-29. Five companies were bought, and Yahoo no
+- Phase 1, plan step 8: the catch-up. `fathom` holds 2,053,199 bars for 517 tickers, 2010-01-04 to
+  2026-12-29, and a member list from 2026-12-29. Five companies were bought, and Yahoo no
   longer has their daily prices after 2026-09-08: AES, KVUE, PSKY, TECH, WBD. Explainer: `step-10-catch-up.md`.
 
 - Phase 1, plan step 9, second part: corrections. Commits `e639545`, `c609dcb`, `bbdfab8`, `d0d7b90`.
@@ -83,9 +83,13 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   sources.
 
 ## In progress
-- Phase 1 is **not recorded as passed**: `make gate PHASE=1` passed 12 of 12 on
-  2026-12-29 at 15:28, but "the nightly job ran by itself" is NOT CHECKED yet. The job was installed on
-  2026-12-29 at 15:27, for Monday to Saturday at 19:00.
+- Phase 1 is **not recorded as passed**. `make gate PHASE=1` passed 12 of 12 on 2026-12-29, at 15:28 and again
+  at 21:53 (503 of 503 members up to date), but "the nightly job ran by itself" stays NOT CHECKED:
+  - The job is installed for Monday to Saturday at 19:00. On 2026-12-29 it started by itself (run `2f3bb573`,
+    19:00:07 to 19:09:02) and ended as `partial_success`, launchd exit code 2.
+  - 496 of 512 prices were stored. 16 were refused, because Yahoo's open was outside the day's own range.
+  - Yahoo corrected all 16 between 21:22 and 21:37. A run by hand at 21:37 stored them (run `7cc3a173`, exit
+    code 0). A run by hand doesn't count for this condition.
 - Phase 2 has started early, as a one-time exception (decision 0011 on its branch). It lives on
   `phase-2-data-sources` and its task branches, in worktrees, with the database `fathom_phase2`. Nothing of
   it is on this branch or on `main`.
@@ -115,8 +119,9 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
 
 ## Next
 1. The user reviews pull request 1 and merges `phase-1-data-foundation`
-   into `main` with `git merge --no-ff` (CI then runs for the first time on this work).
-2. Check that the nightly job ran by itself. Only then record the Phase 1 gate and write the phase summary.
+   into `main` with `git merge --no-ff`. CI on the pull request is green.
+2. Decide when the nightly job starts. At 19:00 it will probably fail most evenings; 23:30 is proposed (Known issues).
+   After one good run that started by itself, record the Phase 1 gate and write the phase summary.
 3. Delete the two wrong price rows (Known issues).
 4. Review Phase 2 on `phase-2-data-sources`.
 
@@ -163,8 +168,11 @@ is from the last trading day; a backtest with zero trades returns a clean result
   nightly run names both as DOUBTFUL. To delete them:
   `docker compose exec postgres psql -U fathom -d fathom -c "delete from price_bars where (ticker, date) in
   (('PSKY', date '2026-10-22'), ('AES', date '2026-12-04'))"`
-- Nightly job: at 19:00 some stocks still have an impossible open (28 of 516 on 2026-09-08). Each is refused and
-  named, the run counts as failed, and the bar comes in the next night.
+- **Nightly job: 19:00 is too early.** Some stocks still have an impossible open then (16 of 512 on 2026-12-29).
+  Each is refused and named, the run counts as failed, and the bar comes in the next night. Measured on
+  2026-12-29: all 16 were corrected together, between 21:22 and 21:37. On 2026-12-28, prices stored at 23:57 had none.
+  That is one evening each. A later start, for example 23:30, changes decision 0010 and needs the user: the time in
+  `ops/launchd/com.fathom.nightly-prices.plist` and in its test, then remove the job and run `make nightly-install`.
 - Nightly job: the containers restart by themselves, but only once Docker Desktop runs. Whether it starts at
   login is unchecked.
 - The stopped stocks lack days that Yahoo no longer has: AES 59, TECH 58, KVUE 37, WBD 19, PSKY 19.
