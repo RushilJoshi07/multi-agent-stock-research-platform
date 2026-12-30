@@ -121,7 +121,7 @@ command looks at **when the download runs happened** instead.
   September is now 217.25, because one old share became eight in November.
 - The other two moved by half a cent: PTC and United Airlines.
 - The two impossible bars left are Hubbell's from 2021, which Yahoo still gives that way, and PSKY's from 22
-  October. The PSKY one is to be deleted by a person ([step 13](step-13-stopped-stocks.md)).
+  October. The PSKY one was deleted afterwards ([step 13](step-13-stopped-stocks.md)), so one is left.
 
 **Tests** on the real test database cover each rule above, among them: a split seen on its own morning, a
 dividend applied late, a history that can't be rewritten, a failed rewrite that must not be forgotten, and a

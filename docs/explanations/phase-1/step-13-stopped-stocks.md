@@ -32,6 +32,8 @@ AES and PSKY really have such a price: Yahoo's last quote, shaped like a day of 
 DOUBTFUL price stored after its last trading day: 2026-12-04
 ```
 
+Both prices were deleted later the same day, after a backup, so the job no longer prints this for them.
+
 ### Renamed is not the same as bought
 
 | Case | Example | Effect |
