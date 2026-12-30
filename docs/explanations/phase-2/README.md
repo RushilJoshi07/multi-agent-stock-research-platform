@@ -15,4 +15,4 @@ note in [commits/](commits/).
 | [03 News](step-03-news.md) | Headlines from Finnhub, and why "no news" and "no answer" are kept apart. | 4 | `e348181`, `6a3d988`, `d14ca03`, merge `e8f9753` |
 | [04 Alpaca](step-04-alpaca.md) | Quotes, positions, and one careful way to send a practice order, which nothing uses yet. | 5 | `0635578`, `76a2737`, `9ddbda1`, `83e7dd7`, merge `826565b` |
 | [05 Real answers and the gate](step-05-gate.md) | Five companies fetched for real, and the checks before Phase 3. | 6, 7 | `eb9146a` |
-| [06 Fewer gaps](step-06-fewer-gaps.md) | Total debt that Fathom adds up, unusual labels read on the company's own page, earlier SEC numbers, and the command for the first paper order. | 3, 5 | @@SHA@@ |
+| [06 Fewer gaps](step-06-fewer-gaps.md) | Total debt that Fathom adds up, unusual labels read on the company's own page, earlier SEC numbers, and the command for the first paper order. | 3, 5 | `0dd5f28` |
