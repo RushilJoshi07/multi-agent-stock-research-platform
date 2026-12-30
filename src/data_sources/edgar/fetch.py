@@ -8,6 +8,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -17,9 +18,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from data_sources.client import Answer, NotFound, SourceUnavailable
 from data_sources.edgar.client import TICKER_LIST, EdgarClient
-from data_sources.edgar.companies import find_company
+from data_sources.edgar.companies import earlier_number, find_company
+from data_sources.edgar.debt import CALCULATED, totals
 from data_sources.edgar.figures import (
     ALL_ZERO,
+    DOUBTFUL,
     FactRead,
     FilingFacts,
     by_filing,
@@ -35,7 +38,8 @@ from data_sources.edgar.filings import (
     read_filings,
 )
 from data_sources.edgar.margins import margins
-from data_sources.models import Company, Filing, FinancialFact, FinancialRatio
+from data_sources.formats import Figure
+from data_sources.models import Company, DebtTotal, Filing, FinancialFact, FinancialRatio
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +54,17 @@ class Stored:
     facts: int = 0
     missing: int = 0
     margins: int = 0
+    totals: int = 0
     notes: list[str] = field(default_factory=list)
+
+    def add(self, other: "Stored", number: str) -> None:
+        """Count in what was added under the company's earlier number."""
+        self.filings += other.filings
+        self.facts += other.facts
+        self.missing += other.missing
+        self.margins += other.margins
+        self.totals += other.totals
+        self.notes += [f"earlier number {number}: {note}" for note in other.notes]
 
 
 @dataclass
@@ -78,8 +92,18 @@ def fetch_financials(
             if found:
                 submissions = client.submissions(found.cik)
                 facts = _facts(client, found.cik)
+                earlier = earlier_number(found.cik)
+                if earlier:
+                    # All or nothing: without its older reports the company would look new.
+                    before = client.submissions(earlier.earlier_cik)
+                    # Also if the answer is "not found": it did report figures.
+                    older = client.facts(earlier.earlier_cik)
                 with session_factory.begin() as session:
                     stored = store_company(session, found.cik, found.rows, submissions, facts)
+                    if earlier:
+                        cik = earlier.earlier_cik
+                        added = store_company(session, cik, [], before, older, earlier.first_day)
+                        stored.add(added, cik)
                 summary.stored[ticker] = stored
             elif listed:
                 reason = "the SEC's list has no such ticker"
@@ -110,7 +134,9 @@ def store_company(
     companies: list[dict[str, Any]],
     submissions: Answer,
     facts: Answer | None,
+    filed_before: date | None = None,
 ) -> Stored:
+    """`filed_before` is for an earlier number: the old company can go on filing."""
     # Two runs at once would both see "not stored yet".
     session.execute(select(func.pg_advisory_xact_lock(func.hashtext(f"edgar {cik}"))))
     stored = Stored()
@@ -118,8 +144,11 @@ def store_company(
 
     listed = read_filings(submissions.data)
     stated = by_filing(facts.data) if facts else {}
+    if filed_before:
+        listed = {n: filing for n, filing in listed.items() if filing.filed_date < filed_before}
+        stated = {n: filing for n, filing in stated.items() if filing.filed_date < filed_before}
     _skip_unlisted(session, cik, listed, stated, stored)
-    read = {number: read_filing(filing) for number, filing in stated.items()}
+    read = {number: read_filing(filing, cik) for number, filing in stated.items()}
     filings = _add_filings(session, cik, listed, submissions, stated, read, facts, stored)
     if facts is None:
         stored.notes.append("the SEC has no figures for this company yet")
@@ -143,6 +172,7 @@ def store_company(
 
     kept = _add_facts(session, cik, rows, filings, facts, stored)
     _add_margins(session, cik, kept, stored)
+    _add_totals(session, cik, kept, stored)
     return stored
 
 
@@ -305,3 +335,29 @@ def _add_margins(session: Session, cik: str, facts: list[FinancialFact], stored:
     session.add_all(new)
     session.flush()
     stored.margins = len(new)
+
+
+def _add_totals(session: Session, cik: str, facts: list[FinancialFact], stored: Stored) -> None:
+    known = {
+        (row.current_id, row.noncurrent_id): row
+        for row in session.scalars(select(DebtTotal).where(DebtTotal.cik == cik))
+    }
+    new = [t for t in totals(facts) if (t.current_id, t.noncurrent_id) not in known]
+    refused = {
+        (fact.accession_number, fact.period_end): fact
+        for fact in facts
+        if fact.figure == Figure.DEBT and fact.concept == DOUBTFUL + CALCULATED
+    }
+    filing_of = {fact.id: fact.accession_number for fact in facts}
+    for total in known.values():
+        doubt = refused.get((filing_of.get(total.current_id), total.period_end))
+        if doubt and doubt.stored_at < total.stored_at:
+            # As in _add_facts: a row is never added twice, so the one stored last counts. The
+            # reader adds a note to it.
+            stored.notes.append(
+                f"{doubt.accession_number}: the calculated total debt for {total.period_end}, "
+                f"{total.value}, stays stored, but would be refused now: {doubt.missing_reason}"
+            )
+    session.add_all(new)
+    session.flush()
+    stored.totals = len(new)

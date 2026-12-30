@@ -6,7 +6,8 @@ UV_BIN ?= $(HOME)/.local/uv/0.12.23
 UV := $(UV_BIN)/uv
 NPM := cd web && PATH="$(NODE24_BIN):$$PATH" npm
 
-.PHONY: up down ps logs migrate test test-web lint gate nightly nightly-plist nightly-install
+.PHONY: up down ps logs migrate test test-web lint gate nightly nightly-plist nightly-install \
+	first-paper-order
 
 # Start Postgres, Redis, the API and the web app; return once all four are healthy.
 # BUILDX_NO_DEFAULT_ATTESTATIONS=1: the default build-provenance attestation records the build
@@ -59,6 +60,11 @@ gate:
 nightly:
 	@date
 	$(UV) run --frozen python -m data_pipeline.cli nightly
+
+# Send one order to Alpaca's paper account and see how Alpaca answers. Only a person runs this. It
+# asks for "yes" first. What it does is written in the script.
+first-paper-order:
+	@$(UV) run --frozen python scripts/first_paper_order.py
 
 NIGHTLY_LABEL := com.fathom.nightly-prices
 NIGHTLY_AGENT := $(HOME)/Library/LaunchAgents/$(NIGHTLY_LABEL).plist

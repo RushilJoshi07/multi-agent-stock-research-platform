@@ -103,7 +103,8 @@ through three others, the test fails. It also fails if other code opens its own 
 - How a real position or a real order looks. The account is empty, so the shapes come from the documentation.
 - That a computer that sleeps for more than 10 minutes in the very instant between "sending" and sending is safe.
 
-The first real paper order, by hand, will show most of this.
+The first real paper order, by hand, will show most of this. The command for it is `make first-paper-order`
+([step 6](step-06-fewer-gaps.md)).
 
 ## 6. Interview defense
 

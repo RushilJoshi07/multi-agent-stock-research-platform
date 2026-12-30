@@ -1,7 +1,7 @@
 """Figures from the SEC's list of everything a company reported (companyfacts).
 
 Each filing is read on its own, so a figure that a later filing states differently gives two rows.
-Nothing is calculated, and nothing is chosen silently: a doubtful figure is left out and named.
+Nothing is calculated here, and nothing is chosen silently: a doubtful figure is left out and named.
 """
 
 from collections import Counter, defaultdict
@@ -11,6 +11,14 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from data_sources.edgar.company_labels import (
+    ALL_PROFIT,
+    FOR_COMMON_SHARES,
+    OTHERS_SHARE,
+    WOULD_INCLUDE,
+    company_label,
+)
+from data_sources.edgar.debt import CALCULATED, PARTS, why_no_total
 from data_sources.edgar.filings import FIGURES_FROM
 from data_sources.edgar.labels import (
     ACCEPTED,
@@ -85,8 +93,9 @@ def by_filing(company_facts: dict[str, Any]) -> dict[str, FilingFacts]:
     return filings
 
 
-def read_filing(filing: FilingFacts) -> tuple[list[FactRead], Doubts]:
-    """The figures, and the ones that were left out because the filing contradicts itself."""
+def read_filing(filing: FilingFacts, cik: str | None = None) -> tuple[list[FactRead], Doubts]:
+    """The figures, and the ones that were left out because the filing contradicts itself. `cik` is
+    needed for the labels that are accepted for one company only."""
     facts: list[FactRead] = []
     doubts: Doubts = {}
     for period, labels in filing.stated.items():
@@ -95,17 +104,91 @@ def read_filing(filing: FilingFacts) -> tuple[list[FactRead], Doubts]:
             if (figure in ON_ONE_DAY) != (start is None):
                 continue
             found = _first_label(figure, accepted, labels)
+            others: tuple[str, ...] = ()
+            contradiction: str | None = None
+            if found is None and figure is Figure.NET_INCOME:
+                found = _profit_for_common_shares(labels)
+            if found is None and (label := company_label(cik, figure, filing.filed_date)):
+                if end == _last_day(filing, label):
+                    found = _first_label(figure, (label,), labels)
+                    others = WOULD_INCLUDE[label]
+                    if figure is Figure.NET_INCOME:
+                        contradiction = _two_profits(labels)
             if found is None:
                 continue
             # The first label decides, also when it is doubtful: the next one would hide that.
             label, values = found
-            doubt = _doubt(label, values, labels)
+            doubt = (
+                _doubt(label, values, labels)
+                or _shown_apart(filing, label, others)
+                or contradiction
+            )
             if doubt:
                 doubts[figure, period] = Doubt(doubt, label)
             else:
                 [(value, unit)] = values
                 facts.append(FactRead(figure, value, start, end, unit, label))
+    _doubt_totals(filing, cik, facts, doubts)
     return facts, doubts
+
+
+def _doubt_totals(
+    filing: FilingFacts, cik: str | None, facts: list[FactRead], doubts: Doubts
+) -> None:
+    """Note where the two parts of the debt must not be added up (debt.py)."""
+    given = {(fact.period_end, fact.unit, fact.figure): fact for fact in facts}
+    reported = {fact.period_end for fact in facts if fact.figure is Figure.DEBT}
+    for (day, unit, figure), noncurrent in given.items():
+        current = given.get((day, unit, Figure.DEBT_CURRENT))
+        period = (None, day)
+        if figure is not Figure.DEBT_NONCURRENT or current is None:
+            continue
+        if day in reported or (Figure.DEBT, period) in doubts:
+            continue
+        parts = ((part.concept, part.value) for part in (current, noncurrent))
+        reason = why_no_total(cik, filing.stated[period], *parts, unit)
+        if reason:
+            doubts[Figure.DEBT, period] = Doubt(reason, CALCULATED)
+
+
+def _profit_for_common_shares(
+    labels: dict[str, set[Stated]],
+) -> tuple[str, set[Stated]] | None:
+    """Profit for the common shares, only if it is all profit less the share of others. Otherwise
+    preferred dividends were taken off too, and it isn't net income."""
+    common, everything, others = (
+        labels.get(label, set()) for label in (FOR_COMMON_SHARES, ALL_PROFIT, OTHERS_SHARE)
+    )
+    if len(common) != 1 or len(everything) != 1 or len(others) > 1:
+        return None
+    [(value, unit)], [(total, its_unit)] = common, everything
+    share, share_unit = next(iter(others), (Decimal(0), unit))
+    if unit != its_unit or unit != share_unit or value != total - share:
+        return None
+    return FOR_COMMON_SHARES, common
+
+
+def _two_profits(labels: dict[str, set[Stated]]) -> str | None:
+    """For a filing where the sum above doesn't work out: whether it has both amounts. Then
+    something else was taken off, such as preferred dividends, and nobody has read that report."""
+    if labels.get(ALL_PROFIT) and labels.get(FOR_COMMON_SHARES):
+        return f"{ALL_PROFIT} and {FOR_COMMON_SHARES} differ by more than the share of others"
+    return None
+
+
+def _last_day(filing: FilingFacts, label: str) -> date | None:
+    """The report's own day, as far as this label shows it. Older days are there for comparison, and
+    may have included something else."""
+    return max((end for (_, end), labels in filing.stated.items() if label in labels), default=None)
+
+
+def _shown_apart(filing: FilingFacts, label: str, others: tuple[str, ...]) -> str | None:
+    """For a label accepted for one company: whether the filing now shows, on any day, an amount
+    that the label would include."""
+    for other in others:
+        if any(amount for labels in filing.stated.values() for amount, _ in labels.get(other, ())):
+            return f"{label} may include something else: the filing also gives {other}"
+    return None
 
 
 def _first_label(
@@ -159,7 +242,7 @@ def missing_figures(facts: list[FactRead], doubts: Doubts, end: date | None) -> 
         return missing
     given = {fact.figure for fact in facts if fact.period_end == end}
     doubtful = {fact.figure for fact in missing if fact.period_end == end}
-    parts = given & {Figure.DEBT_CURRENT, Figure.DEBT_NONCURRENT}
+    parts = given & set(PARTS)
     for figure in Figure:
         if figure not in given | doubtful:
             reason = ONLY_PARTS if figure is Figure.DEBT and parts else NO_LABEL

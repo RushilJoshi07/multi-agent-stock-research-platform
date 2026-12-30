@@ -30,8 +30,8 @@ class Figure(StrEnum):
     NET_INCOME = "net_income"
     EPS_BASIC = "eps_basic"
     EPS_DILUTED = "eps_diluted"
-    # Only if the filing gives one total. Many give two parts, which are stored as they are. A sum
-    # would be our number and not the company's, and couldn't be traced to one row.
+    # Stored only if the filing gives one total. Many give two parts, which are stored as they are.
+    # Their sum is our number and not the company's: a row of debt_totals, labelled so.
     DEBT = "debt"
     DEBT_CURRENT = "debt_current"
     DEBT_NONCURRENT = "debt_noncurrent"

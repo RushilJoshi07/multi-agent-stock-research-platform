@@ -6,8 +6,8 @@
 
 Run with `make gate PHASE=2`. Conditions 1 and 2 read the stored rows of `fathom_phase2` and the
 prices of `fathom`, read-only. The gate makes no request. Not here, because only a person can do it:
-- comparing three Oracle figures with the filing on sec.gov;
-- seeing one paper order on Alpaca's website.
+- comparing three Oracle figures with the filing on sec.gov: PASS, by the user, 2026-12-30;
+- seeing one paper order on Alpaca's website (`make first-paper-order`): not done yet.
 """
 
 import os
@@ -15,7 +15,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -111,8 +111,28 @@ def test_every_test_company_has_real_rows(stored: Session, source: Source) -> No
     counts = {ticker: rows_from(stored, source, ticker) for ticker in TEST_COMPANIES}
     print(f"{source}: {counts}")
     assert min(counts.values()) > 0
-    if source is Source.SEC:
-        print("NOT CHECKED: three Oracle figures against the report on sec.gov, by eye")
+
+
+# Compared by the user with Oracle's 10-Q on sec.gov on 2026-12-30: they match. In dollars.
+CHECKED_REPORT, CHECKED_QUARTER = "0001193125-26-497485", (date(2026, 9, 1), date(2026, 11, 30))
+CHECKED_BY_A_PERSON = {
+    "revenue": 22_089_000_000,
+    "operating_profit": 7_430_000_000,
+    "net_income": 4_958_000_000,
+}
+
+
+def test_the_figures_a_person_compared_are_the_stored_ones(stored: Session) -> None:
+    rows = stored.execute(
+        select(FinancialFact.figure, FinancialFact.value).where(
+            FinancialFact.accession_number == CHECKED_REPORT,
+            FinancialFact.figure.in_(CHECKED_BY_A_PERSON),
+            FinancialFact.period_start == CHECKED_QUARTER[0],
+            FinancialFact.period_end == CHECKED_QUARTER[1],
+        )
+    ).all()
+    assert {figure: value for figure, value in rows} == CHECKED_BY_A_PERSON
+    print("PASS, compared by the user on 2026-12-30: three Oracle figures against sec.gov")
 
 
 def test_a_company_nobody_fetched_has_none(stored: Session) -> None:

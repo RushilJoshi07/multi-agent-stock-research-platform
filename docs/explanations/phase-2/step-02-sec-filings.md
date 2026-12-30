@@ -65,7 +65,8 @@ would no longer match the report. Instead the figure carries a note: "since the 
 
 - **Fixed labels, no AI to choose them.** An AI would be right most of the time, and nobody could say when it isn't.
 - **Leave out rather than guess.** Total debt is missing in the newest report of all seven companies we looked at. Some
-  give only parts of it. Adding the parts ourselves was rejected: they can overlap, and the sum would be in no report.
+  give only parts of it. Since [step 6](step-06-fewer-gaps.md) code adds the parts up where the report shows nothing against
+  it, and labels the sum "calculated by Fathom".
 - **Margins only within one report.** Profit from one report divided by revenue from another could mix an old and a
   corrected figure.
 - **Quarter and "year so far" are separate.** A report gives both, ending on the same day. Mixing them up would make a
@@ -83,8 +84,8 @@ would no longer match the report. Instead the figure carries a note: "since the 
 ## 5. Verification
 
 - The five test companies were fetched for real on 2026-12-29. Oracle's newest report, for the quarter to 30 November
-  2026, gives revenue of $22,089 million, operating profit of $7,430 million and net income of $4,958 million. To check
-  by eye: [the report on sec.gov](https://www.sec.gov/Archives/edgar/data/1341439/000119312526497485/0001193125-26-497485-index.html).
+  2026, gives revenue of $22,089 million, operating profit of $7,430 million and net income of $4,958 million. The user
+  compared all three with the report on 2026-12-30, and they match: [the report on sec.gov](https://www.sec.gov/Archives/edgar/data/1341439/000119312526497485/0001193125-26-497485-index.html).
 - Asked "as of 1 December 2026", the program gives Oracle's August quarter (19,345 million). The November report
   came out on 15 December.
 - 1,163 tests passed on this branch. The tests use real answers from the SEC, shortened.
@@ -92,7 +93,8 @@ would no longer match the report. Instead the figure carries a note: "since the 
 - Two code reviews. The first found the Oracle figure from 2018. The second found that a doubt could hide a good figure.
 - All 503 members of the S&P 500 were then fetched in about 8 minutes: about 1,000 requests, and no failure.
 
-**How many of the 503 have each figure in their newest report** (2026-12-29):
+**How many of the 503 have each figure in their newest report** (2026-12-29, before [step 6](step-06-fewer-gaps.md), which has the
+newer numbers):
 
 | Figure | Companies | Figure | Companies |
 | --- | --- | --- | --- |
@@ -109,11 +111,9 @@ alone keeps every figure below 472. We looked for those report numbers in the SE
 **Known gaps:**
 
 - JPMorgan has no gross profit, operating profit, cash or debt under the accepted labels. Banks report differently.
-- **Total debt is known for only 54 of 503 companies.** 251 more give it only in parts. An agent can't compare debt across
-  companies with this.
-- **A company that gets a new SEC number loses its past.** Exxon Mobil, BlackRock and Sysco are now listed
-  under a new company. Exxon has 2 reports here, BlackRock 9 and Sysco none. Their older reports are most likely under the
-  old number (not looked up yet). Somebody has to find it and write it down, with a source, as was done for Skydance.
+- Total debt was known for only 54 of 503 companies. 251 more give it only in parts. See step 6.
+- **A company that gets a new SEC number loses its past**, until somebody writes the earlier number down, with a source. Done for
+  Exxon Mobil, BlackRock and Sysco in step 6. The next such company will look new.
 - Oracle's gross profit for 2015 to 2018 is probably only a part of the company. It is stored as the SEC gives it.
 - A company with *some* rent and no label for the total isn't caught.
 - Skydance's two reports from before its merger are all zeros, from an empty company. They carry a note.

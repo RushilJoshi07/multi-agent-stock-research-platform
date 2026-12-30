@@ -105,16 +105,28 @@ Last updated: 2026-12-30 · by: Claude Code, on branch `phase-1-data-foundation`
 - Plan step 3, SEC: merge `c16a83b`. Step 4, Finnhub: merge `e8f9753`. Step 5, Alpaca: merge `826565b`.
 - Plan step 6: ORCL, JPM, SNDK, VYLR and SKYD fetched for real into `fathom_phase2`: SEC figures, 482 news articles, five
   quotes. The paper account is empty. No order was ever sent. SEC figures of all 503 S&P 500 members are stored too.
-- Plan step 7: `make gate PHASE=2`, commit `eb9146a`: 13 passed, 0 skipped, on 2026-12-29. NOT CHECKED, because only a person
-  can: three Oracle figures against the report on sec.gov, and one paper order.
+- Plan step 7: `make gate PHASE=2`, commit `eb9146a`: 13 passed, 0 skipped, on 2026-12-29. Only a person can check two things:
+  - three Oracle figures against the report on sec.gov: **PASS**, by the user, 2026-12-30;
+  - one paper order: **NOT CHECKED**. `make first-paper-order`, run by the user only.
+- Fewer gaps in the figures (migration 0005, table `debt_totals`): total debt calculated by Fathom, labels accepted for some
+  companies, earlier SEC numbers. Code review done twice.
+  All 503 companies fetched again on 2026-12-30. Explainer: `step-06-fewer-gaps.md`, with the numbers before and after.
 - Phase 3 proposal: `plans/phase-3-agent-team-proposal.md`. Not approved.
 - Explainers: `docs/explanations/phase-2/`.
 
 **Known gaps in Phase 2**
-- Of 503 companies, the newest report gives revenue for 460, net income for 437, gross profit for 181, total debt for 54.
+- Of 503 companies, the newest report gives revenue for 461, net income for 463, equity for 455, cash for 422, gross profit
+  for 182, and total debt for 172 (54 reported, 118 calculated by Fathom).
   32 companies have no figures from their newest report at the SEC itself.
-- Exxon Mobil, BlackRock and Sysco have a new SEC number, so older reports are missing here. Each old number has to be written
-  into `TICKER_CHANGES`-like data by hand, with a source.
+- In 1,818 older reports of 100 companies (filed 2009 to 2022), a revenue that wasn't found has no row at all, instead of a row
+  that says "missing". Fathom reads only the newest part of the SEC's list of filings, so it doesn't know those reports' own
+  period. BlackRock's revenue before 2016 is one case. Other figures weren't counted. Fix before a backtest uses old figures.
+- A company that gets a new SEC number looks new until its earlier number is written into `EARLIER_NUMBERS`, with a source. Done
+  for Exxon Mobil, BlackRock and Sysco.
+- The 44 entries in `company_labels.py` were read by Claude Code, not checked by the user. Calculated debt totals were compared
+  with the balance sheet only for the newest report of each company.
+- `test_the_time_of_a_cached_answer_is_when_it_was_fetched` compares the Mac's clock with the database's. It failed once on
+  2026-12-30, by 18 milliseconds.
 - Not confirmed at Alpaca: that a repeated order number is refused; the 404 for an unknown number; how a position or an order
   looks; how BRK.B is written. Orders wait 10 minutes before a second try; the 10 minutes are a guess.
 - Not confirmed at Finnhub: the most articles in one answer (179 seen), the time zone of its days, the exact edge of one year.

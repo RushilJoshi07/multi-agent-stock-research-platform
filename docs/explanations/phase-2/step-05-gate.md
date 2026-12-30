@@ -10,10 +10,12 @@ The three clients were merged, one at a time, and asked for real about five comp
 make gate PHASE=2
 ```
 
-**The gate passing doesn't mean that Phase 2 is passed.** Two things only a person can do, and nobody has done them yet:
+**The gate passing doesn't mean that Phase 2 is passed.** Two things only a person can do:
 
-1. Compare three Oracle figures with [the report on sec.gov](https://www.sec.gov/Archives/edgar/data/1341439/000119312526497485/0001193125-26-497485-index.html).
-2. Send one paper order by hand and see it on Alpaca's website.
+1. **PASS, 2026-12-30, by the user:** Oracle's revenue, operating profit and net income for the quarter to 30 November 2026
+   match [the report on sec.gov](https://www.sec.gov/Archives/edgar/data/1341439/000119312526497485/0001193125-26-497485-index.html).
+2. **NOT CHECKED:** send one paper order by hand (`make first-paper-order`, see [step 6](step-06-fewer-gaps.md)) and see it on
+   Alpaca's website.
 
 ## 2. The code, explained (`tests/gates/test_phase2_gate.py`)
 
@@ -55,7 +57,7 @@ and the gate would fail for no reason. So each test sees the database as it was 
 - 2026-12-29: 13 of 13 passed, none skipped. It includes the 571 tests of the data sources.
 - The filters for a backtest, for a live question and for prices were each switched off once. The gate failed each time.
 - A code review of the draft found the two false alarms above, and four smaller problems. All are fixed.
-- The two checks by hand: **NOT CHECKED**.
+- The two checks by hand: Oracle's figures **PASS** (2026-12-30), the paper order **NOT CHECKED**.
 
 ## 6. Interview defense
 
@@ -68,4 +70,4 @@ hour.
 
 ## 7. What comes next
 
-Phase 3: AI agents that read these tables, through the same "what was known when" rules.
+[Fewer gaps in the figures](step-06-fewer-gaps.md). Then Phase 3: AI agents that read these tables, through the same "what was known when" rules.

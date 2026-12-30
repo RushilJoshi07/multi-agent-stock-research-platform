@@ -26,13 +26,14 @@ TABLES = {
     "ingestion_run_tickers",
     "close_changes",
 }
-# Phase 2, migration 0004.
+# Phase 2, migrations 0004 and 0005.
 SOURCE_TABLES = {
     "source_fetches",
     "companies",
     "filings",
     "financial_facts",
     "financial_ratios",
+    "debt_totals",
     "news_articles",
     "news_article_tickers",
     "quotes",

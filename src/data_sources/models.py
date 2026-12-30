@@ -170,6 +170,26 @@ class FinancialRatio(SourceRow, Base):
     )
 
 
+class DebtTotal(SourceRow, Base):
+    """Total debt, added up by our code from the two rows it points to, because the filing gives no
+    total. A reported total is a financial_facts row. fetch_id is that of the current part."""
+
+    __tablename__ = "debt_totals"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    cik: Mapped[str] = mapped_column(String(10))
+    value: Mapped[Decimal] = mapped_column(Numeric(28, 6))
+    unit: Mapped[str] = mapped_column(String(32))
+    current_id: Mapped[int] = mapped_column(ForeignKey("financial_facts.id"))
+    noncurrent_id: Mapped[int] = mapped_column(ForeignKey("financial_facts.id"))
+    period_end: Mapped[date] = mapped_column(Date)
+
+    __table_args__ = (
+        UniqueConstraint("current_id", "noncurrent_id"),
+        Index("ix_debt_totals_company", "cik", "period_end"),
+    )
+
+
 class NewsArticle(SourceRow, Base):
     """One article, once, however many stocks it is about. The first version stored is kept. Text is
     untrusted: it can contain anything, instructions to an AI included."""

@@ -30,6 +30,7 @@ from data_sources.as_of import (
 from data_sources.formats import Outcome, Source
 from data_sources.models import (
     Company,
+    DebtTotal,
     Filing,
     FinancialFact,
     FinancialRatio,
@@ -145,6 +146,15 @@ def make_rows(session: Session, fetch: int, name: str, available: datetime, fetc
                 period_end=day,
                 **times,
             ),
+            DebtTotal(
+                cik=CIK,
+                value=1,
+                unit="USD",
+                current_id=fact.id,
+                noncurrent_id=fact.id,
+                period_end=day,
+                **times,
+            ),
             NewsArticleTicker(article_id=article, ticker=name, **times),
             Quote(ticker=name, feed="IEX", bid_price=1, **times),
             PositionSnapshot(ticker=name, quantity=1, average_entry_price=1, **times),
@@ -168,6 +178,7 @@ NAMED_BY = {
     Filing: "accession_number",
     FinancialFact: "accession_number",
     FinancialRatio: "numerator_id",
+    DebtTotal: "current_id",
     NewsArticle: "headline",
     NewsArticleTicker: "ticker",
     Quote: "ticker",

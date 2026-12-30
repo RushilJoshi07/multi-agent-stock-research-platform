@@ -1,4 +1,5 @@
-"""Which company a ticker means. The SEC's own number stays the same when the ticker changes."""
+"""Which company a ticker means. The SEC's own number stays the same when the ticker changes, but
+not when a new parent company takes the old one's place."""
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -32,6 +33,55 @@ TICKER_CHANGES = (
         "tm2626659d7_ex99-1.htm",
     ),
 )
+
+
+@dataclass(frozen=True)
+class EarlierNumber:
+    ticker: str  # to read this list by; the numbers decide
+    cik: str
+    earlier_cik: str
+    first_day: date  # reports filed before this day count from the earlier number
+    source: str  # the new company's first filing (8-K12B), which names it as the successor
+
+
+# The SEC doesn't link the two. The filings name the old company, and Sysco's gives both numbers.
+# For the others the earlier number was matched by name and by its reports.
+EARLIER_NUMBERS = (
+    EarlierNumber(
+        ticker="XOM",
+        cik="0002115436",
+        earlier_cik="0000034088",
+        first_day=date(2026, 7, 1),
+        source="https://www.sec.gov/Archives/edgar/data/2115436/000119312526291990/"
+        "d71068d8k12b.htm",
+    ),
+    EarlierNumber(
+        ticker="BLK",
+        cik="0002012383",
+        earlier_cik="0001364742",
+        first_day=date(2024, 10, 1),
+        source="https://www.sec.gov/Archives/edgar/data/2012383/000119312524229601/"
+        "d856271d8k12b.htm",
+    ),
+    EarlierNumber(
+        ticker="SYY",
+        cik="0002134688",
+        earlier_cik="0000096021",
+        first_day=date(2026, 12, 15),
+        source="https://www.sec.gov/Archives/edgar/data/2134688/000110465926137625/"
+        "tm2631345d27_8k12b.htm",
+    ),
+)
+
+
+def earlier_number(cik: str) -> EarlierNumber | None:
+    return next((change for change in EARLIER_NUMBERS if change.cik == cik), None)
+
+
+def numbers(cik: str) -> tuple[str, ...]:
+    """The company's number, and the earlier one if it had another."""
+    earlier = earlier_number(cik)
+    return (cik, earlier.earlier_cik) if earlier else (cik,)
 
 
 @dataclass(frozen=True)
