@@ -58,3 +58,12 @@ one single change of scale.
   re-downloaded days no longer show it.
 - Each night asks Yahoo about every stock, also when nothing is missing. That costs about as long as a
   normal evening with a new day.
+
+## Measured afterwards (2026-12-29)
+The option "run the job later in the evening" was rejected because nobody publishes when Yahoo is finished.
+There is now one measured evening. At 19:00, 16 of 512 stocks had an impossible open. All 16 were corrected
+between 21:22 and 21:37. A run at 21:37 changed 1,936 values, three of them raw closes, each by half a cent.
+So "no close had changed" above doesn't hold for every evening.
+
+The decision stands until the user changes it. The second look would stay either way. A later start would only
+add fewer refused prices.
