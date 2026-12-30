@@ -182,8 +182,10 @@ def test_a_report_too_old_for_the_list_is_still_the_newest_of_its_time(
         cash = latest_figure(reader, "ORCL", Figure.CASH)
         profit = latest_figure(reader, "ORCL", Figure.NET_INCOME)
     assert [(row.period_end, row.value) for row in cash.rows] == [(date(2011, 5, 31), 16163000000)]
-    # That report has ProfitLoss only.
-    assert profit.rows == [] and profit.missing_reason
+    # That report has ProfitLoss only, so net income is there as missing, not absent.
+    [row] = profit.rows
+    assert (row.period_end, row.value) == (date(2011, 5, 31), None)
+    assert row.missing_reason == profit.missing_reason == NO_LABEL
 
 
 def test_a_doubtful_quarter_is_read_as_missing_beside_the_year_so_far(

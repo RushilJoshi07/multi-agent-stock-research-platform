@@ -36,6 +36,7 @@ from data_sources.edgar.filings import (
     FilingRead,
     index_url,
     read_filings,
+    report_day,
 )
 from data_sources.edgar.margins import margins
 from data_sources.formats import Figure
@@ -149,31 +150,46 @@ def store_company(
         stated = {n: filing for n, filing in stated.items() if filing.filed_date < filed_before}
     _skip_unlisted(session, cik, listed, stated, stored)
     read = {number: read_filing(filing, cik) for number, filing in stated.items()}
-    filings = _add_filings(session, cik, listed, submissions, stated, read, facts, stored)
-    if facts is None:
-        stored.notes.append("the SEC has no figures for this company yet")
-        return stored
-
     rows: dict[str, list[FactRead]] = {}
     for number, (found, doubts) in read.items():
         end = None
-        if number in listed and listed[number].form in ANNUAL_OR_QUARTERLY:
+        # Not for an amendment: it often repeats only a part, so what it leaves out isn't missing.
+        if stated[number].form in ANNUAL_OR_QUARTERLY:
             dated = [(f.figure, f.period_end) for f in found]
             dated += [(figure, day) for figure, (_, day) in doubts]
-            end = period_about(listed[number].period_end, dated)
-        # Not for an amendment: it often repeats only a part, so what it leaves out isn't missing.
+            end = _own_period(listed.get(number), stated[number], dated)
+            if end is None:
+                stored.notes.append(
+                    f"{number}: the period it is about isn't known, so nothing is marked as missing"
+                )
         rows[number] = found + missing_figures(found, doubts, end)
         if found and all(fact.value == 0 for fact in found):
             stored.notes.append(f"{number}: {ALL_ZERO}")
         for (figure, (start, day)), doubt in doubts.items():
             period = f"{start} to {day}" if start else f"{day}"
             stored.notes.append(f"{number}: {figure} for {period} left out: {doubt.reason}")
+
+    filings = _add_filings(session, cik, listed, submissions, stated, rows, facts, stored)
+    if facts is None:
+        stored.notes.append("the SEC has no figures for this company yet")
+        return stored
     _note_reports_without_figures(listed, read, stored)
 
     kept = _add_facts(session, cik, rows, filings, facts, stored)
     _add_margins(session, cik, kept, stored)
     _add_totals(session, cik, kept, stored)
     return stored
+
+
+def _own_period(
+    listed: FilingRead | None, stated: FilingFacts, dated: list[tuple[Figure, date]]
+) -> date | None:
+    """The last day of the period a report is about. `dated` are the figures Fathom read in it."""
+    given = {day for _, day in dated}
+    day = report_day(listed.period_end, listed.filed_date) if listed else None
+    if day is None:  # too old for the SEC's list, or the list has a date that can't be right
+        return stated.last_day(given)
+    return period_about(day, dated) if given else day
 
 
 def _add_companies(session: Session, companies: list[dict[str, Any]]) -> None:
@@ -205,14 +221,14 @@ def _add_filings(
     listed: dict[str, FilingRead],
     submissions: Answer,
     stated: dict[str, FilingFacts],
-    read: dict[str, tuple],
+    rows: dict[str, list[FactRead]],
     facts: Answer | None,
     stored: Stored,
 ) -> dict[str, Filing]:
-    """The company's reports, and any other filing that a figure comes from."""
+    """The company's reports, and any other filing that a row is made from."""
     wanted = {number: (f, submissions) for number, f in listed.items() if f.form in REPORTS}
-    for number, (found, doubts) in read.items():
-        if (found or doubts) and number not in wanted:
+    for number, made in rows.items():
+        if made and number not in wanted:
             filing = stated[number]
             older = FilingRead(number, filing.form, filing.filed_date, None, None)
             wanted[number] = (listed[number], submissions) if number in listed else (older, facts)

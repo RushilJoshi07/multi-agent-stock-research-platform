@@ -20,7 +20,7 @@ from data_sources.as_of import BacktestReader, LiveReader, company_number, newes
 from data_sources.edgar.companies import TICKER_CHANGES, numbers
 from data_sources.edgar.debt import CALCULATED, LEASES, PARTS
 from data_sources.edgar.figures import ALL_ZERO, DOUBTFUL, period_about
-from data_sources.edgar.filings import ANNUAL_OR_QUARTERLY
+from data_sources.edgar.filings import ANNUAL_OR_QUARTERLY, report_day
 from data_sources.edgar.margins import NUMERATORS
 from data_sources.formats import Figure, Margin
 from data_sources.models import DebtTotal, Filing, FinancialFact, FinancialRatio
@@ -358,13 +358,14 @@ def _newest_report(reader: Reader, ciks: tuple[str, ...]) -> tuple[Report | None
     )
     if newest is None:
         return None, None
-    report = Report(newest.form, newest.filed_date, newest.period_end, newest.url)
+    day = report_day(newest.period_end, newest.filed_date)
+    report = Report(newest.form, newest.filed_date, day, newest.url)
     query = select(fact.figure, fact.period_end).where(
         fact.cik == newest.cik, fact.accession_number == newest.accession_number
     )
     dated = reader.session.execute(query.distinct()).all()
-    if newest.period_end:
-        return report, period_about(newest.period_end, dated)
+    if day:
+        return report, period_about(day, dated)
     ends = Counter(end for _, end in dated)
     return report, max(ends, key=lambda end: (ends[end], end), default=None)
 

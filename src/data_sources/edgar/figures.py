@@ -5,7 +5,7 @@ Nothing is calculated here, and nothing is chosen silently: a doubtful figure is
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -74,6 +74,23 @@ class FilingFacts:
     stated: dict[Period, dict[str, set[Stated]]] = field(
         default_factory=lambda: defaultdict(lambda: defaultdict(set))
     )
+    # Every label, also the ones Fathom doesn't read, by the day its amounts end on.
+    labels_on: dict[date, set[str]] = field(default_factory=lambda: defaultdict(set))
+
+    def last_day(self, given: Collection[date] = ()) -> date | None:
+        """The last day of the period the report is about, from its amounts alone: the latest day
+        with at least half as many labels as the busiest one. The year before can have more labels,
+        and an event after the period has only a few.
+
+        None if that is uncertain: if Fathom read figures in the report (`given` are their days) but
+        none on that day, or if the day is more than a year before the filing.
+        """
+        days = {day: len(on) for day, on in self.labels_on.items() if day <= self.filed_date}
+        enough = max(days.values(), default=0) / 2
+        last = max((day for day, labels in days.items() if labels >= enough), default=None)
+        if last is None or (given and last not in given):
+            return None
+        return last if self.filed_date - last <= timedelta(days=366) else None
 
 
 def by_filing(company_facts: dict[str, Any]) -> dict[str, FilingFacts]:
@@ -87,6 +104,7 @@ def by_filing(company_facts: dict[str, Any]) -> dict[str, FilingFacts]:
                     row["accn"], FilingFacts(row["form"], date.fromisoformat(row["filed"]))
                 )
                 end = date.fromisoformat(row["end"])
+                filing.labels_on[end].add(label)
                 if label in LABELS_READ and row["val"] is not None:
                     start = date.fromisoformat(row["start"]) if "start" in row else None
                     filing.stated[start, end][label].add((Decimal(str(row["val"])), unit))

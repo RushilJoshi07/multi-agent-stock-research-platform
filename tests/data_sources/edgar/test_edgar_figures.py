@@ -232,6 +232,34 @@ def test_a_stray_date_does_not_move_the_period(company_facts, stray) -> None:
     assert period_about(date(2026, 9, 30), dated) == date.fromisoformat(FRIDAY)
 
 
+def test_a_reports_own_last_day_comes_from_all_its_labels(company_facts) -> None:
+    [filing] = by_filing(
+        company_facts(
+            ("Goodwill", 5, None, FRIDAY),
+            ("InventoryNet", 5, None, FRIDAY),
+            ("AssetsCurrent", 5, None, FRIDAY),
+            # The year before has more of them, and a sale after the quarter's end only one.
+            *[(label, 5, None, "2025-12-31") for label in ("Goodwill", "InventoryNet")],
+            *[(label, 5, None, "2025-12-31") for label in ("AssetsCurrent", "Assets")],
+            ("SubsequentEventAmount", 5, None, "2026-10-20"),
+            filed="2026-11-01",
+        )
+    ).values()
+    assert filing.last_day() == date.fromisoformat(FRIDAY)
+
+
+@pytest.mark.parametrize(
+    ("end", "filed"),
+    [
+        pytest.param("2026-10-02", "2026-10-01", id="after the filing"),
+        pytest.param("2024-10-02", "2026-10-01", id="only something very old"),
+    ],
+)
+def test_a_reports_own_last_day_can_be_unknown(company_facts, end, filed) -> None:
+    [filing] = by_filing(company_facts(("Goodwill", 5, None, end), filed=filed)).values()
+    assert filing.last_day() is None
+
+
 def test_the_period_is_unknown_if_no_figure_is_near_the_report_date() -> None:
     friday, last_year = date(2026, 10, 2), date(2025, 10, 3)
     dated = [(Figure.CASH, friday), (Figure.CASH, last_year)]

@@ -252,6 +252,15 @@ def test_parts_of_two_days_or_two_filings_are_never_added_up(
             {CURRENT: 500, NONCURRENT: 1000, "LongTermDebtCurrent": 500, "NotesPayableCurrent": 80},
             "NotesPayableCurrent",
         ),
+        # The same amount as the other part. That doesn't make it the same loan.
+        (
+            {"LongTermDebtCurrent": 300, NONCURRENT: 500, "LongTermLineOfCredit": 300},
+            "LongTermLineOfCredit",
+        ),
+        (
+            {"LongTermDebtCurrent": 10, NONCURRENT: 90, "NotesAndLoansPayableCurrent": 90},
+            "NotesAndLoansPayableCurrent",
+        ),
         # This LongTermDebt leaves out the 20 due soon, so it may leave out the credit line too.
         (
             {

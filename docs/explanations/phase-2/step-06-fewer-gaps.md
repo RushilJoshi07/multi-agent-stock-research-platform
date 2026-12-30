@@ -7,13 +7,14 @@ Follows plan step 3 of [the Phase 2 proposal](../../../plans/phase-2-data-source
 ## 1. What this does, and what it doesn't
 
 Fathom reads company figures from the reports at the SEC, the US office that collects them. Many figures were missing,
-although the report had them. Three causes, three answers:
+although the report had them. Three causes, three answers, and a fourth for figures that really are missing:
 
 | Cause | Answer | File |
 | --- | --- | --- |
 | A report gives debt in two parts and no total | Code adds the two up, and says so | `debt.py` |
 | A company uses an unusual label for a usual line | A list of companies whose own page was read | `company_labels.py` |
 | A company has a new number at the SEC | The older reports are read under the earlier number | `companies.py` |
+| An old report lacks a figure, and nothing said so | It is marked as missing | `figures.py`, `fetch.py` |
 
 It doesn't guess. Where the meaning isn't certain, the figure stays missing, with the reason.
 
@@ -85,13 +86,33 @@ for example for the owners of its bonds. Those reports aren't about the company 
 
 If the earlier number gives no answer, or "not found", nothing is stored for the company at all. Half a history would look like a young company.
 
+### Old reports say what they lack (`last_day` in `figures.py`)
+
+If a report doesn't give its revenue, Fathom stores a row that says "missing". An absent row would mean something else: that
+nobody asked. A backtest can't tell the two apart, and could take a company with a gap for a company without data.
+
+To write that row, the program has to know which period the report is about. The SEC's list says so, but Fathom reads only its
+newest part. For the older reports the program didn't know, and wrote nothing.
+
+The report itself shows it. Every amount in it has a date. The last day that many of them share is the end of the period. "Many"
+means at least half as many labels as on the busiest day. Why not simply the busiest? Because last year's figures are printed
+too, and sometimes there are more of them. Why not simply the latest? Because a report also mentions things that happened after
+the period.
+
+Is the rule right? For 17,710 reports the SEC's list gives a date too, and the rule agrees for 17,705. For another 16 reports the
+list gives the day of filing. No report can be written on the last day of its period, so that date isn't used, and the rule
+decides. Any other date in the list is believed.
+
+Sometimes the rule isn't sure: the figures Fathom reads all end on other days, or the day is more than a year before the filing.
+Then nothing is marked, and the run says so. That is the case for 4 of about 30,700 reports.
+
 ### The first paper order (`scripts/first_paper_order.py`)
 
 ```
 make first-paper-order
 ```
 
-**Only a person runs this.** It asks for "yes", and doesn't accept text piped in from another program. It then sends one practice order that
+**Only a person runs this.** The user ran it on 2026-12-30; [step 4](step-04-alpaca.md) has the results. It asks for "yes", and doesn't accept text piped in from another program. It then sends one practice order that
 should never be filled: 1 Oracle share at no more than $50. It shows the order as stored, sends the same order number
 again to see whether Alpaca refuses it, and asks for a number that doesn't exist. These are the open questions from
 [step 4](step-04-alpaca.md). The script is outside `src/`, so no agent code can reach it.
@@ -142,22 +163,24 @@ All 503 companies were fetched again on 2026-12-30: 503 stored, 0 failed. How ma
 - The remaining gaps include about 32 companies whose newest report has no figures at the SEC's data service yet.
 - Reports under the earlier numbers: Exxon 69 (from 2009), BlackRock 61 (from 2009), Sysco 70 (from 2009).
 - `debt_totals` holds 14,483 sums, for 294 companies.
-- 738 tests of the data sources pass, and 967 others. One of them failed once and then passed; see the known gaps in
-  [the status page](../../STATUS.md). `make gate PHASE=2`: 14 of 14.
-- A code review found ten problems, among them sums that could be too low. A second one found six more. Each code problem got a
-  test that failed first.
+- After the old reports were marked, all 503 were fetched once more: 0 failed, 44,492 rows that say "missing" were added, 1,879 of
+  them for revenue, and no figure changed.
+- 780 tests of the data sources pass. `make gate PHASE=2`: 15 of 15.
+- Four rounds of code review. The first found ten problems, among them sums that could be too low, and the second six more. The
+  third found seven in the later changes: one odd old report could have made a whole company fail to store. The fourth found ways to
+  pick a wrong period; no stored report had them, and now nothing is marked in such a case. Each
+  code problem got a test that failed first.
 
 **What this doesn't prove:**
 
-- **The older reports still have gaps that aren't marked.** BlackRock's reports now go back to 2009, but its revenue starts in
-  2016, and no row says that the earlier ones are missing. The same is true for revenue in 1,818 older reports of 100 companies.
-  The cause is older than this step; it is listed in the status page.
+- Why an older figure is missing. BlackRock's revenue before 2016 is marked as missing, but its report for 2013 does give one:
+  10,180 million, under a label that Fathom doesn't accept ("RevenuesExcludingInterestAndDividends"). "Missing" means that
+  Fathom has no value it trusts, not that the company kept quiet.
 - The balance sheets were compared for the **newest** report of each company. The older sums follow the same rules, but nobody
   compared them page by page. A loan under a label that only that company uses would go unnoticed there.
 - Leases are in a total only if the company counts them in its two lines. The note on every sum says so.
 - For Exxon and BlackRock, the filing names the old company but, in the parts read, not its number. The number was matched by
   name and by its reports. Sysco's filing gives both numbers.
-- The paper order was tested only against a made-up broker.
 
 ## 6. Interview defense
 

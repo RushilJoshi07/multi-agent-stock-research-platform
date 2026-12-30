@@ -54,6 +54,12 @@ def read_filings(submissions: dict[str, Any]) -> dict[str, FilingRead]:
     }
 
 
+def report_day(period_end: date | None, filed_date: date) -> date | None:
+    """The SEC's date for the period, if it can be right. For some reports it is the day of filing,
+    and no report can be written on the last day of its period."""
+    return None if period_end == filed_date else period_end
+
+
 def index_url(cik: str, accession_number: str) -> str:
     """The page on sec.gov that lists the filing's documents."""
     folder = f"{int(cik)}/{accession_number.replace('-', '')}"

@@ -46,11 +46,12 @@ def why_no_total(
     def amounts(other: str) -> set[Decimal]:
         return {amount for amount, its_unit in labels.get(other, ()) if its_unit == unit}
 
-    def apart(loan: str, up_to: Decimal = Decimal(0)) -> bool:
-        """Whether the filing gives an amount for this loan that the parts don't have for certain:
-        not one of them under another name, and in the same currency. Up to `up_to` they have it."""
+    def apart(loan: str, part: Decimal, up_to: Decimal = Decimal(0)) -> bool:
+        """Whether the filing gives an amount for this loan that `part`, the one it belongs to,
+        doesn't have for certain: not the same amount under another name, or in another currency. Up
+        to `up_to` the part has it."""
         return any(
-            amount and (its_unit != unit or (amount > up_to and amount not in (value, rest, total)))
+            amount and (its_unit != unit or (amount > up_to and amount not in (part, total)))
             for amount, its_unit in labels.get(loan, ())
         )
 
@@ -65,11 +66,11 @@ def why_no_total(
     # A company can use the wide label for long-term debt alone.
     with_loans = label == _ALL_DUE_SOON and value not in long_term_due
     for loan in (*SHORT_LOANS, *OTHER_SHORT_DEBT, "LinesOfCreditCurrent", _NOTES):
-        if loan != label and apart(loan, up_to=value if with_loans else Decimal(0)):
+        if loan != label and apart(loan, value, up_to=value if with_loans else Decimal(0)):
             return f"not added up: {label} may be without {loan}, which the filing also gives"
     if not long_term & {total, *(rest + due for due in long_term_due or {Decimal(0)})}:
         for loan in LONG_LOANS:
-            if apart(loan):
+            if apart(loan, rest):
                 return f"not added up: the later part may be without {loan}, given beside it"
     return None
 
