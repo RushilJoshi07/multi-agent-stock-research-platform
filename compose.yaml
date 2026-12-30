@@ -1,11 +1,14 @@
 # Fathom local stack: `make up` starts all four services and waits until each is healthy.
 # Host ports are the old project's plus one, so both can run at once (docs/decisions/0005).
 # Every port is published on 127.0.0.1 only.
+# restart: unless-stopped brings each service back when Docker starts, so the nightly price job finds
+# its database after a restart of the Mac. `make down` still stops them for good.
 name: fathom
 
 services:
   postgres:
     image: postgres:16.14-bookworm
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-fathom}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-local}
@@ -23,6 +26,7 @@ services:
 
   redis:
     image: redis:7.4.11-alpine
+    restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
@@ -38,6 +42,7 @@ services:
     build:
       context: .
       dockerfile: docker/api.Dockerfile
+    restart: unless-stopped
     environment:
       # Inside Docker the services are reached by name on their standard ports.
       DATABASE_URL: postgresql://${POSTGRES_USER:-fathom}:${POSTGRES_PASSWORD:-change-me-local}@postgres:5432/${POSTGRES_DB:-fathom}
@@ -66,6 +71,7 @@ services:
     build:
       context: .
       dockerfile: docker/web.Dockerfile
+    restart: unless-stopped
     environment:
       API_PROXY_TARGET: http://api:8000
       WEB_PORT: "5173"

@@ -22,6 +22,9 @@ Read this file, `docs/STATUS.md`, the current phase of `docs/plan.md`, and `git 
 - Working first: no polish, extra docs or new features until the core path works end to end.
 - Step explainers (after every working component) and phase summaries (after every phase) are
   written with the explanation-writer skill into `docs/explanations/phase-N/`.
+- Step explainers are named `step-NN-name.md`, numbered 01, 02, 03 in reading order within each
+  phase, with no gaps and no other prefixes (no "P1"). The plan's own step ID goes in the text, and
+  the phase's `README.md` index lists every explainer with its plan step and commits.
 - The 3–6 line commit-log note goes in `docs/explanations/phase-N/commits/<short-sha>.md` when
   the hook asks (the hook writes the stub after each commit; you fill it in). Decision 0008.
 - New ideas go to `docs/ideas.md` until v1 passes its gate.
@@ -69,4 +72,8 @@ Read this file, `docs/STATUS.md`, the current phase of `docs/plan.md`, and `git 
 - Python tests: `make test` (uv run pytest; excludes the `gate` and `live` markers)
 - Web tests: `make test-web` · Lint: `make lint`
 - Phase gate: `make gate PHASE=0`
+- Migrations: `make migrate DB=<database> MODE=rehearse|apply`. The real database also needs
+  `CONFIRM=fathom`; rehearse and back up first.
+- Prices by hand: `make nightly`. A stock that stopped trading:
+  `uv run python -m data_pipeline.cli mark-stopped --help`.
 - Tests marked `live` call real external APIs; run them only when asked, never in CI.

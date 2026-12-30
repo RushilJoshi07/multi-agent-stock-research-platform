@@ -1,0 +1,2 @@
+ticker,date,raw_close,source,retrieved_on
+AAPL,2024-01-02,185.64,NOT RECORDED (the old project had FILL_IN_SOURCE). Used by the live test only.,NOT RECORDED
