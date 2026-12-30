@@ -5,9 +5,10 @@
 4. no agent code can import the orders module, and a live Alpaca address is refused.
 
 Run with `make gate PHASE=2`. Conditions 1 and 2 read the stored rows of `fathom_phase2` and the
-prices of `fathom`, read-only. The gate makes no request. Not here, because only a person can do it:
-- comparing three Oracle figures with the filing on sec.gov: PASS, by the user, 2026-12-30;
-- seeing one paper order on Alpaca's website (`make first-paper-order`): not done yet.
+prices of `fathom`, read-only. The gate makes no request. Two things only a person can do, and the
+user did both on 2026-12-30. The gate checks that the stored rows still say the same:
+- comparing three Oracle figures with the filing on sec.gov;
+- sending one paper order (`make first-paper-order`).
 """
 
 import os
@@ -55,7 +56,7 @@ pytestmark = pytest.mark.gate
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE_DATABASE = "fathom_phase2"
 MONTH = timedelta(days=30)
-# Empty until a person sends the first paper order.
+# Positions are empty until an order is filled, and there is only one order so far.
 FILLED_BY_ORDERS = {PaperOrder, PositionSnapshot}
 # fetched_at is the Mac's clock and stored_at that of the database, which can lag a little.
 CLOCKS_MAY_DIFFER = timedelta(seconds=1)
@@ -135,6 +136,41 @@ def test_the_figures_a_person_compared_are_the_stored_ones(stored: Session) -> N
     print("PASS, compared by the user on 2026-12-30: three Oracle figures against sec.gov")
 
 
+PAPER_ORDER = "fathom-52fc1dc0-425a-472a-a831-6f5b48504974"
+
+
+def test_the_paper_order_a_person_sent_is_stored_as_it_went(stored: Session) -> None:
+    rows = stored.scalars(
+        select(PaperOrder).where(PaperOrder.client_order_id == PAPER_ORDER).order_by(PaperOrder.id)
+    ).all()
+    assert [row.status for row in rows[:3]] == ["intended", "sending", "pending_new"]
+    assert {
+        (r.ticker, r.side, r.quantity, r.order_type, r.limit_price, r.time_in_force) for r in rows
+    } == {("ORCL", "buy", 1, "limit", 50, "day")}
+    assert rows[2].broker_order_id
+
+    asked = stored.scalars(
+        select(SourceFetch).where(SourceFetch.source == Source.ALPACA).order_by(SourceFetch.id)
+    ).all()
+    sent = [
+        fetch
+        for fetch in asked
+        if fetch.endpoint == "/v2/orders" and fetch.params["client_order_id"] == PAPER_ORDER
+    ]
+    # Taken once, and the same number refused.
+    assert [fetch.http_status for fetch in sent] == [200, 422]
+    assert "client_order_id must be unique" in sent[1].error
+    # A number that nobody ever sent.
+    assert any(
+        fetch.endpoint == "/v2/orders:by_client_order_id"
+        and fetch.http_status == 404
+        and fetch.params["client_order_id"] != PAPER_ORDER
+        for fetch in asked
+    )
+    print("PASS, sent by the user on 2026-12-30: one paper order, and its number refused again")
+    print(f"the order's newest stored status: {rows[-1].status}")
+
+
 def test_a_company_nobody_fetched_has_none(stored: Session) -> None:
     """The check above can fail."""
     assert [rows_from(stored, source, "NOBODY") for source in Source] == [0, 0, 0]
@@ -188,7 +224,6 @@ def test_the_real_rows_give_the_as_of_filters_something_to_hide(stored: Session)
         print(f"{model.__tablename__}: {everything} real rows checked")
     for model in FILLED_BY_ORDERS:
         print(f"{model.__tablename__}: {count(stored, model)} real rows, checked with planted ones")
-    print("NOT CHECKED: one paper order, seen on Alpaca's website")
 
 
 def count(session: Session, model: type[SourceRow]) -> int:

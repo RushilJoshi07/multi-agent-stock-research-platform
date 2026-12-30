@@ -1,8 +1,8 @@
 """Paper orders, against a made-up broker. Nothing here, or anywhere else, sends a real one.
 
 The shape of an order comes from Alpaca's public documentation (Create an Order). Not documented
-there, and so assumed: that a lookup for an unknown number answers 404, and that a number used twice
-is refused. The tests with SloppyBroker don't rely on the second.
+there, but seen on 2026-12-30: a lookup for an unknown number answers 404, and a number used twice
+is refused with 422. The tests with SloppyBroker don't rely on the second.
 """
 
 import contextlib

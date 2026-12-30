@@ -14,45 +14,48 @@ order carries a number made from the decision it belongs to, and the order of wo
 
 What this guarantees: within the wait, one decision leads to at most one request, also after a kill.
 After the wait it can be sent again with the same number. If the first request arrives later still,
-only Alpaca can prevent a second order, by refusing a number it knows. NOT CONFIRMED: its
-documentation calls the number unique, but doesn't say what happens to a repeated one.
+only Alpaca can prevent a second order, by refusing a number it knows. It does: a number repeated
+half a second after its order was refused on 2026-12-30, with HTTP 422, code 40010001,
+"client_order_id must be unique". Not tried: whether it still does once that order has ended.
+
+The rows and the question to Alpaca are in order_status, which can't send.
 """
 
 import re
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from decimal import Decimal
-from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from core.config import Settings
-from data_sources.alpaca.connection import PaperClient, number, to_alpaca
-from data_sources.client import Answer, NotFound, SourceClient, SourceUnavailable
+from data_sources.alpaca.connection import PaperClient, to_alpaca
+from data_sources.alpaca.order_status import (
+    CONFLICT,
+    INTENDED,
+    OURS,
+    REFUSAL_NOT_CONFIRMED,
+    REFUSED,
+    SENDING,
+    UNKNOWN,
+    OrderConflict,
+    OrderRecords,
+    _lock,
+    _now,
+    _Order,
+    _rows_of,
+    _Unreadable,
+)
+from data_sources.alpaca.order_status import ORDER_BY_OUR_NUMBER as ORDER_BY_OUR_NUMBER
+from data_sources.client import NotFound, SourceClient, SourceUnavailable
 from data_sources.models import PaperOrder
 
 ORDERS = "/v2/orders"
-ORDER_BY_OUR_NUMBER = "/v2/orders:by_client_order_id"
-# An unfilled order ends at the close, and it is the only choice for parts of a share. Both from
-# Alpaca's documentation, neither tried.
-TIME_IN_FORCE = "day"
 # Long enough for a request that timed out here to arrive there, or never. A guess, not measured.
 WAIT_BEFORE_SENDING_AGAIN = timedelta(minutes=10)
-
-# Our own words for what we know. Every other status is Alpaca's.
-INTENDED = "intended"
-SENDING = "sending"  # stored before every try, so also a killed run shows that it may have sent
-UNKNOWN = "unknown"  # sent, but nobody could say whether it arrived
-REFUSAL_NOT_CONFIRMED = "refusal not confirmed"  # a later try was refused; an earlier may be there
-REFUSED = "refused"  # Alpaca said no, and doesn't have it
-CONFLICT = "conflict"  # Alpaca has another order under our number
-OURS = (INTENDED, SENDING, UNKNOWN, REFUSAL_NOT_CONFIRMED, REFUSED, CONFLICT)
 
 
 class OrderUnclear(Exception):
@@ -63,30 +66,11 @@ class OrderRefused(Exception):
     """Alpaca refused the order. The same decision is never sent again."""
 
 
-class OrderConflict(Exception):
-    """What Alpaca has under this number doesn't fit what we know. A person has to look at it."""
-
-
-def _now() -> datetime:
-    return datetime.now(tz=UTC)
-
-
-@dataclass(frozen=True)
-class _Order:
-    client_order_id: str
-    ticker: str
-    side: str
-    quantity: Decimal
-    order_type: str
-    limit_price: Decimal | None
-    time_in_force: str = TIME_IN_FORCE
-
-
 class _OrderClient(PaperClient):
     send = SourceClient.send
 
 
-class PaperOrders:
+class PaperOrders(OrderRecords):
     def __init__(
         self,
         settings: Settings,
@@ -94,9 +78,7 @@ class PaperOrders:
         clock: Callable[[], datetime] = _now,
     ) -> None:
         # Raises NotPaper unless the settings name the paper account, exactly.
-        self._client = _OrderClient(settings, session_factory)
-        self._session_factory = session_factory
-        self._clock = clock
+        super().__init__(_OrderClient(settings, session_factory), session_factory, clock)
 
     def place(
         self,
@@ -145,7 +127,7 @@ class PaperOrders:
         in the transaction that writes the row."""
         with self._session_factory.begin() as session:
             session.execute(_lock(order, 1))
-            rows = list(session.scalars(_rows_of(order)))
+            rows = list(session.scalars(_rows_of(order.client_order_id)))
             if len(rows) != known:
                 raise OrderUnclear(
                     "nothing sent by this call: another run worked on this decision meanwhile, so "
@@ -212,25 +194,6 @@ class PaperOrders:
         self._store(order, status, detail=detail)
         raise (OrderRefused if status == REFUSED else OrderUnclear)(detail)
 
-    def _look_up(self, order: _Order) -> PaperOrder:
-        """Alpaca's order with our number, stored. Raises NotFound if it has none. NOT CONFIRMED:
-        that it answers 404 then; its documentation doesn't say. Any other answer sends nothing."""
-        question = {"client_order_id": order.client_order_id}
-        answer = self._client.get(ORDER_BY_OUR_NUMBER, question)
-        return self._store_answer(order, answer)
-
-    @contextmanager
-    def _one_at_a_time(self, order: _Order) -> Iterator[None]:
-        """A second run for the same decision waits here, then finds the first one's order. The
-        lock goes away with the connection, so a killed run leaves nothing locked. The rows are
-        stored in transactions of their own."""
-        with self._session_factory.begin() as session:
-            session.execute(_lock(order, 0))
-            yield
-
-    # Rows. Read directly and not through as_of: this module acts now, and asks nothing about the
-    # past.
-
     def _intend(self, order: _Order) -> None:
         """Store the intention, or check that the one already there is for the same order."""
         now = self._clock()
@@ -246,68 +209,6 @@ class PaperOrders:
         different = [name for name, value in wanted if getattr(intended, name) != value]
         if different:
             raise OrderConflict(f"this decision already has another order: {', '.join(different)}")
-
-    def _rows(self, order: _Order) -> list[PaperOrder]:
-        with self._session_factory() as session:
-            return list(session.scalars(_rows_of(order)))
-
-    def _store_answer(self, order: _Order, answer: Answer) -> PaperOrder:
-        given = _read(answer.data)
-        different = [
-            name
-            for name, value in {**vars(order), "ticker": to_alpaca(order.ticker)}.items()
-            if given.pop(name) != value
-        ]
-        problem = None
-        # Fresh rows: another run may have sent it since this one began.
-        if not any(row.status == SENDING for row in self._rows(order)):
-            # Perhaps restored from a copy, or built anew. The order may look right, but nobody here
-            # knows who sent it and when.
-            problem = "Alpaca has an order under this number that this database never sent"
-        elif different:
-            problem = f"Alpaca's order under this number has another {', '.join(different)}"
-        if problem:
-            self._store(order, CONFLICT, answer, detail=problem)
-            raise OrderConflict(problem)
-        return self._store(order, given.pop("status"), answer, **given)
-
-    def _store(
-        self, order: _Order, status: str, answer: Answer | None = None, **learned: Any
-    ) -> PaperOrder:
-        """Add what was learned, unless the newest row already says exactly that."""
-        news = {"status": status, **learned}
-        newest = self._rows(order)[-1]
-        if all(getattr(newest, name) == value for name, value in news.items()):
-            return newest
-        learned_at = answer.fetched_at if answer else self._clock()
-        row = PaperOrder(
-            **vars(order),
-            **news,
-            available_at=learned_at,
-            fetched_at=learned_at,
-            fetch_id=answer.fetch_id if answer else None,
-        )
-        with self._session_factory.begin() as session:
-            session.add(row)
-        return self._rows(order)[-1]
-
-
-class _Unreadable(Exception):
-    """Alpaca answered something that isn't an order. The order may exist all the same."""
-
-
-def _lock(order: _Order, which: int) -> Select:
-    """Waits for lock 0 (a whole run) or 1 (noting a try) of this order. Ends with the
-    transaction."""
-    return select(func.pg_advisory_xact_lock(func.hashtextextended(order.client_order_id, which)))
-
-
-def _rows_of(order: _Order) -> Select:
-    return (
-        select(PaperOrder)
-        .where(PaperOrder.client_order_id == order.client_order_id)
-        .order_by(PaperOrder.id)
-    )
 
 
 def client_order_id(decision_id: UUID) -> str:
@@ -360,39 +261,9 @@ def _plain(value: Decimal) -> str:
     return f"{value:f}"  # never 1E+2
 
 
-def _read(data: Any) -> dict[str, Any]:
-    """The parts of Alpaca's order we keep, under our column names."""
-    try:
-        status, broker_order_id = data["status"], data["id"]
-        for text, longest in ((status, 24), (broker_order_id, 64)):
-            if not isinstance(text, str) or not 0 < len(text) <= longest:
-                raise ValueError(f"not a status or an id: {text!r}")
-        if status in OURS:
-            raise ValueError(f"a status that only we use: {status}")
-        return {
-            "client_order_id": data["client_order_id"],
-            "ticker": data["symbol"],
-            "side": data["side"],
-            "quantity": number(data["qty"]),
-            "order_type": data["type"],
-            "limit_price": _number_or_none(data["limit_price"]),
-            "time_in_force": data["time_in_force"],
-            "status": status,
-            "broker_order_id": broker_order_id,
-            "filled_quantity": _number_or_none(data["filled_qty"]),
-            "filled_average_price": _number_or_none(data["filled_avg_price"]),
-        }
-    except (KeyError, TypeError, ValueError) as exc:
-        raise _Unreadable(f"the answer is not an order: {exc!r}") from None
-
-
-def _number_or_none(value: Any) -> Decimal | None:
-    return None if value is None else number(value)
-
-
 def _is_refusal(problem: Exception) -> bool:
     """Whether Alpaca said no to this request. "Too many requests", a timeout and a server error
-    leave it open. So does a wrong key, but the lookup fails then as well. NOT CONFIRMED on a real
-    answer: the documentation names 403 (no money) and 422 (not understood)."""
+    leave it open. So does a wrong key, but the lookup fails then as well. Seen in a real answer:
+    422, for a repeated number. Not seen: 403 (no money, from the documentation)."""
     status = getattr(problem, "http_status", None)
     return status is not None and 400 <= status < 500 and status not in (408, 429)

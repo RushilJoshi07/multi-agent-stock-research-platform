@@ -12,10 +12,11 @@ Alpaca is a broker with a practice account ("paper account"): real prices, play 
 | `quotes.py` | Read the latest buying and selling price |
 | `positions.py` | Read what the practice account owns |
 | `orders.py` | Send one practice order |
+| `order_status.py` | Ask how an order stands, and store the change |
 | `connection.py` | Make sure it is the practice account |
 
-**No order has ever been sent.** `orders.py` was tested only against made-up brokers. Nothing calls it yet, and it
-decides nothing: finished code hands it a finished order.
+**One order has been sent, by the user, by hand,** on 30 December 2026: buy 1 Oracle share at no more than $50. No program
+calls `orders.py` yet, and it decides nothing: finished code hands it a finished order. Its tests use only made-up brokers.
 
 ## 2. The code, explained
 
@@ -62,6 +63,21 @@ Every order carries a number of our own, made from the decision it belongs to. T
 Why store "sending" *before* sending? If the program dies in the middle, the row is the only trace that something may
 have gone out. Stored afterwards, it would be missing exactly when it matters.
 
+### How did the order end? (`order_status.py`)
+
+```
+make paper-order-status ORDER=fathom-...
+```
+
+Sending an order and learning how it ended are two different jobs. The first needs a client that can send. The second must
+not have one. So the reading half is a module of its own: it asks for one order by our number, and adds a row if something
+changed. Its client refuses to send anything, and the module doesn't know the one that can. `orders.py` builds on it, never the
+other way round.
+
+If Alpaca doesn't know the number, that is an answer: "Alpaca has no order with this number". Until 30 December the program
+said "alpaca is unavailable" there. That was wrong, and it matters: "it isn't there" and "I couldn't ask" call for different
+actions. A real failure is still called unavailable.
+
 ### No AI can reach it
 
 A test reads every program file and follows its imports. If a file outside a short list can reach `orders`, even
@@ -98,13 +114,19 @@ through three others, the test fails. It also fails if other code opens its own 
 
 **What this doesn't prove:**
 
-- That Alpaca refuses an order number it already knows. Its documentation doesn't say. After the 10 minutes, the
-  protection rests on that.
-- How a real position or a real order looks. The account is empty, so the shapes come from the documentation.
+- That a number stays refused **after** its order has ended. Alpaca refused a repeated number half a second after the first one.
+  After the 10 minutes, the protection rests on that.
+- How a real position looks, or a filled order. Nothing was ever filled, so those shapes come from the documentation.
 - That a computer that sleeps for more than 10 minutes in the very instant between "sending" and sending is safe.
 
-The first real paper order, by hand, will show most of this. The command for it is `make first-paper-order`
-([step 6](step-06-fewer-gaps.md)).
+**What the first real order showed** (30 December 2026, sent by the user with `make first-paper-order`,
+[step 6](step-06-fewer-gaps.md)):
+
+| Question that was open | Answer |
+| --- | --- |
+| Does Alpaca refuse a number it knows? | Yes: HTTP 422, code 40010001, "client_order_id must be unique" |
+| What does it say to a number it doesn't know? | HTTP 404, as the code expected |
+| Can the code read a real order? | Yes: stored as intended, sending, pending_new, with Alpaca's own number |
 
 ## 6. Interview defense
 

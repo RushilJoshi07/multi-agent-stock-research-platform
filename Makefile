@@ -7,7 +7,7 @@ UV := $(UV_BIN)/uv
 NPM := cd web && PATH="$(NODE24_BIN):$$PATH" npm
 
 .PHONY: up down ps logs migrate test test-web lint gate nightly nightly-plist nightly-install \
-	first-paper-order
+	first-paper-order paper-order-status
 
 # Start Postgres, Redis, the API and the web app; return once all four are healthy.
 # BUILDX_NO_DEFAULT_ATTESTATIONS=1: the default build-provenance attestation records the build
@@ -65,6 +65,12 @@ nightly:
 # asks for "yes" first. What it does is written in the script.
 first-paper-order:
 	@$(UV) run --frozen python scripts/first_paper_order.py
+
+# Ask Alpaca how one paper order stands now, and store it if it changed. Only reads at Alpaca.
+#   make paper-order-status ORDER=fathom-...
+paper-order-status:
+	@test -n "$(ORDER)" || { echo "usage: make paper-order-status ORDER=<our order number>"; exit 2; }
+	@$(UV) run --frozen python scripts/paper_order_status.py "$(ORDER)"
 
 NIGHTLY_LABEL := com.fathom.nightly-prices
 NIGHTLY_AGENT := $(HOME)/Library/LaunchAgents/$(NIGHTLY_LABEL).plist

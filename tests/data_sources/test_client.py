@@ -104,6 +104,27 @@ def test_not_found_can_be_told_apart(web, make_client) -> None:
     assert len(web.calls) == 1
 
 
+def test_an_expected_404_says_what_it_means(web, make_client, session_factory, caplog) -> None:
+    web.reply((404, {}))
+    with pytest.raises(NotFound) as caught:
+        make_client().get("/x", not_found="no such order")
+    assert str(caught.value) == "no such order (HTTP 404)"
+    assert "no such order" in caplog.text and "unavailable" not in caplog.text
+    [asked] = fetches(session_factory)
+    assert (asked.outcome, asked.http_status) == ("empty", 404)
+
+
+def test_any_other_failure_stays_unavailable(
+    web, make_client, session_factory, caplog, sleeps
+) -> None:
+    web.reply((503, {}))
+    with pytest.raises(SourceUnavailable, match="finnhub is unavailable: HTTP 503") as caught:
+        make_client().get("/x", not_found="no such order")
+    assert not isinstance(caught.value, NotFound)
+    assert "is unavailable" in caplog.text and "no such order" not in caplog.text
+    assert fetches(session_factory)[0].outcome == "unavailable"
+
+
 def test_the_wait_a_source_asks_for_is_respected(web, make_client, sleeps) -> None:
     web.reply(with_header(429, "Retry-After", "30"), {"ok": 1})
     make_client().get("/x")

@@ -107,6 +107,13 @@ def test_the_order_is_one_oracle_share_at_fifty_dollars(run, session_factory) ->
         assert text in printed
 
 
+def test_an_order_alpaca_does_not_have_is_not_called_unavailable(run, caplog) -> None:
+    code, printed = run(Broker())
+    assert code == 0
+    assert caplog.text.count("Alpaca has no order with this number") == 2
+    assert "unavailable" not in caplog.text + printed
+
+
 def test_the_same_number_is_sent_once_more_and_then_an_unknown_one_is_looked_up(run) -> None:
     broker = Broker()
     _, printed = run(broker)

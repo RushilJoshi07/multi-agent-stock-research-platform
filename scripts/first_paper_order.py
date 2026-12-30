@@ -1,4 +1,6 @@
-"""Send the first paper order, and learn two things Alpaca's documentation doesn't say.
+"""Send a paper order, and see two things Alpaca's documentation doesn't say. Done once, by the user
+on 2026-12-30: the repeated number was refused, and the unknown one answered 404. Running it again
+sends another order.
 
 Only a person runs this:
 
@@ -28,11 +30,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from core.config import Settings, get_settings
 from core.db import make_engine
 from data_sources.alpaca.connection import NotPaper, PaperClient
-from data_sources.alpaca.orders import (
+from data_sources.alpaca.order_status import (
+    NO_SUCH_ORDER,
     ORDER_BY_OUR_NUMBER,
-    ORDERS,
     TIME_IN_FORCE,
     OrderConflict,
+)
+from data_sources.alpaca.orders import (
+    ORDERS,
     OrderRefused,
     OrderUnclear,
     PaperOrders,
@@ -98,6 +103,7 @@ def main(
     # Both, also if the first one goes wrong.
     results = [_send_again(client, number), _look_up_a_stranger(client)]
     print("\nIt should end when the market next closes. To end it earlier, use Alpaca's website.")
+    print(f"After that, see how it ended: make paper-order-status ORDER={number}")
     return 0 if all(results) else 1
 
 
@@ -145,7 +151,8 @@ def _look_up_a_stranger(client: PaperClient) -> bool:
     number = client_order_id(uuid.uuid4())
     print(f"\n4. Asking for a number that doesn't exist, {number}")
     try:
-        answer = client.get(ORDER_BY_OUR_NUMBER, {"client_order_id": number})
+        question = {"client_order_id": number}
+        answer = client.get(ORDER_BY_OUR_NUMBER, question, not_found=NO_SUCH_ORDER)
     except NotFound:
         print("  Alpaca answered 404, as the code expects.")
         return True

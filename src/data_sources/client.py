@@ -71,6 +71,14 @@ class NotFound(SourceUnavailable):
     """The source answered that it has no such thing (404). Not retried. A client may know that this
     means something harmless; if it doesn't, it stays an unavailable source."""
 
+    def __init__(
+        self, source: Source, reason: str, http_status: int | None = None, meaning: str = ""
+    ) -> None:
+        super().__init__(source, reason, http_status)
+        self.meaning = meaning
+        if meaning:
+            self.args = (f"{meaning} ({reason})",)
+
 
 @dataclass(frozen=True)
 class Answer:
@@ -139,10 +147,13 @@ class SourceClient:
         params: Mapping[str, str] | None = None,
         cache_for: timedelta = timedelta(0),
         is_empty: Callable[[Any], bool] = lambda data: not data,
+        not_found: str = "",
     ) -> Answer:
         """The parsed JSON answer. Raises SourceUnavailable, or NotFound for a 404.
 
-        `is_empty` says when an answer counts as "nothing there" in source_fetches.
+        `is_empty` says when an answer counts as "nothing there" in source_fetches. `not_found` is
+        for a question where a 404 is an ordinary answer: what it means, in words. It is then stored
+        as "nothing there" too, and named so, not "unavailable".
         """
         params = dict(params or {})
         cached = self._read_cache(path, params, cache_for)
@@ -170,15 +181,18 @@ class SourceClient:
                 if isinstance(exc, _Retry)
                 else exc
             )
+            expected = isinstance(error, NotFound) and bool(not_found)
+            if expected:
+                error = NotFound(self.source, error.reason, error.http_status, not_found)
             logger.warning("%s %s: %s after %d attempt(s)", self.source, path, error, attempts)
             self._record(
                 path,
                 params,
-                Outcome.UNAVAILABLE,
+                Outcome.EMPTY if expected else Outcome.UNAVAILABLE,
                 requested_at,
                 attempts,
                 error.http_status,
-                error.reason,
+                str(error) if expected else error.reason,
             )
             # Not "from exc": the original text can contain the address or a header.
             raise error from None

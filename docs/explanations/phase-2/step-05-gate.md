@@ -10,12 +10,16 @@ The three clients were merged, one at a time, and asked for real about five comp
 make gate PHASE=2
 ```
 
-**The gate passing doesn't mean that Phase 2 is passed.** Two things only a person can do:
+Two things only a person can do. The user did both, and the gate checks that the stored rows still say the same:
 
 1. **PASS, 2026-12-30, by the user:** Oracle's revenue, operating profit and net income for the quarter to 30 November 2026
    match [the report on sec.gov](https://www.sec.gov/Archives/edgar/data/1341439/000119312526497485/0001193125-26-497485-index.html).
-2. **NOT CHECKED:** send one paper order by hand (`make first-paper-order`, see [step 6](step-06-fewer-gaps.md)) and see it on
-   Alpaca's website.
+2. **PASS, 2026-12-30, by the user:** one paper order, sent by hand with `make first-paper-order`. Stored as intended, sending and
+   pending_new. The repeated number was refused (HTTP 422), and an unknown number answered 404. See
+   [step 4](step-04-alpaca.md). The proposal also asked to see the order on Alpaca's website. The user's report doesn't mention
+   the website; Alpaca's own answers, stored in the database, stand in for it.
+
+**Phase 2 isn't recorded as passed yet.** That waits until Phase 1 is recorded.
 
 ## 2. The code, explained (`tests/gates/test_phase2_gate.py`)
 
@@ -40,7 +44,7 @@ and the gate would fail for no reason. So each test sees the database as it was 
 
 ## 3. Decisions and rejected alternatives
 
-- **The gate says NOT CHECKED in words.** An empty test called "person has to check" would have shown up as PASSED.
+- **As long as a check by hand was open, the gate said NOT CHECKED in words.** An empty test called "person has to check" would have shown up as PASSED.
 - **No fixed dates.** The first draft counted on rows from the last 30 days. It would have started to fail on 21 January
   2027, with nothing broken. Now the moments are taken from the rows themselves.
 - **It doesn't insist that there are no orders.** The first draft did. The paper order that a person has to send would
@@ -57,7 +61,7 @@ and the gate would fail for no reason. So each test sees the database as it was 
 - 2026-12-29: 13 of 13 passed, none skipped. It includes the 571 tests of the data sources.
 - The filters for a backtest, for a live question and for prices were each switched off once. The gate failed each time.
 - A code review of the draft found the two false alarms above, and four smaller problems. All are fixed.
-- The two checks by hand: Oracle's figures **PASS** (2026-12-30), the paper order **NOT CHECKED**.
+- The two checks by hand: Oracle's figures **PASS** (2026-12-30), the paper order **PASS** (2026-12-30).
 
 ## 6. Interview defense
 
