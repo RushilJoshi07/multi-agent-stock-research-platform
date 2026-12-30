@@ -35,9 +35,9 @@ SP500_COMPANIES = 500
 # Letters, then possibly one share-class letter (BRK-B). SPY's file also has rows for cash and for
 # leftovers of mergers, such as "2602335D".
 TICKER = re.compile(r"[A-Z]{1,5}(-[A-Z])?")
-# The nightly job refreshes a list this old. Six and not seven, because the job doesn't run on
-# Sundays and the Phase 1 gate refuses a list older than seven days.
-REFRESH_AFTER = timedelta(days=6)
+# The nightly job refreshes a list this old. The Phase 1 gate refuses one of seven days, and nothing
+# runs between Saturday 07:30 and Monday 23:30. With four, there is always a day to spare.
+REFRESH_AFTER = timedelta(days=4)
 WIKIPEDIA_COLUMNS = {
     "Symbol": "ticker",
     "Security": "security_name",

@@ -1,6 +1,6 @@
 # Fathom status
 
-Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
+Last updated: 2026-12-30 · by: Claude Code, on branch `phase-1-data-foundation`
 
 **Current phase:** 1 — Import the foundations. (Phase 0 gate passed 2026-10-24.)
 
@@ -55,7 +55,8 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   CDL_INSIDE are blocked, and HT_TRENDLINE has lost the setting that exposed it.
 - Phase 1, plan steps 5a, 6a and 7a: the price pipeline, the S&P 500 snapshot and the market
   calendar. Merge `34ab81d`.
-- Phase 1, plan step 9: the nightly price job. Commit `2ae374d`. Installed on 2026-12-29.
+- Phase 1, plan step 9: the nightly price job. Commit `2ae374d`. Installed on 2026-12-29 for 19:00, and on 2026-12-30
+  for 23:30 (Monday to Friday) and 07:30 (Tuesday to Saturday), New York time (decision 0010).
 - Phase 1, plan step 11: the gate, `make gate PHASE=1`. Commit `ab37b20`.
 - Phase 1, plan step 10: the number checker (`src/fact_check/`, 54 tests), merged from
   `worktree-number-checker` into `phase-1-data-foundation` as `b744863`. Nothing calls it yet. **Phase 3
@@ -74,7 +75,7 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
   Explainers `step-12-price-corrections.md` and `step-13-stopped-stocks.md`, decision 0010.
   - Each night the last five sessions are downloaded again and corrected; impossible prices are refused.
   - AES, KVUE, PSKY, TECH and WBD are marked as stopped, with source; the job leaves them out.
-  - The S&P 500 list is refreshed when it is six days old, if both sources agree.
+  - The S&P 500 list is refreshed when it is four days old, if both sources agree.
   - The one-time repair of days stored too soon: 1,472 values corrected, 34 of them closes.
   - `make migrate` needs a database and a mode; the significance test says when it can't judge.
   - Migration 0003 is applied to `fathom`. Backup from before:
@@ -86,9 +87,10 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
 
 ## In progress
 - Phase 1 is **not recorded as passed**. `make gate PHASE=1` passed 12 of 12 on 2026-12-29, at 15:28 and again
-  at 21:53 (503 of 503 members up to date), but "the nightly job ran by itself" stays NOT CHECKED:
-  - The job is installed for Monday to Saturday at 19:00. On 2026-12-29 it started by itself (run `2f3bb573`,
-    19:00:07 to 19:09:02) and ended as `partial_success`, launchd exit code 2.
+  at 21:53 (503 of 503 members up to date), and on 2026-12-30 with the two new start times, but "the nightly job ran by itself" stays NOT CHECKED:
+  - It counts when a scheduled run, at 23:30 or at 07:30, exits 0 with every active stock up to date. Either is enough.
+  - The first scheduled run was at 19:00 on 2026-12-29 (run `2f3bb573`, 19:00:07 to 19:09:02). It started by itself and
+    ended as `partial_success`, launchd exit code 2.
   - 496 of 512 prices were stored. 16 were refused, because Yahoo's open was outside the day's own range.
   - Yahoo corrected all 16 between 21:22 and 21:37. A run by hand at 21:37 stored them (run `7cc3a173`, exit
     code 0). A run by hand doesn't count for this condition.
@@ -100,8 +102,8 @@ Last updated: 2026-12-29 · by: Claude Code, on branch `phase-1-data-foundation`
 ## Next
 1. The user reviews pull request 1 and merges `phase-1-data-foundation`
    into `main` with `git merge --no-ff`. CI on the pull request is green.
-2. Decide when the nightly job starts. At 19:00 it will probably fail most evenings; 23:30 is proposed (Known issues).
-   After one good run that started by itself, record the Phase 1 gate and write the phase summary.
+2. After one good scheduled run (the first is due on 2026-12-30 at 23:30), record the Phase 1 gate and write the
+   phase summary.
 3. Review Phase 2 on `phase-2-data-sources`.
 
 Phase 1 "Done when": all imported tests pass; a query shows every S&P 500 ticker's latest price
@@ -142,11 +144,10 @@ is from the last trading day; a backtest with zero trades returns a clean result
 - Backtest results are **before trading costs**: a commission only, no spread and no slippage. Say so with
   every result until both are added. `load_price_data` has no required end date, so a caller that must not
   see the future has to pass one.
-- **Nightly job: 19:00 is too early.** Some stocks still have an impossible open then (16 of 512 on 2026-12-29).
-  Each is refused and named, the run counts as failed, and the bar comes in the next night. Measured on
-  2026-12-29: all 16 were corrected together, between 21:22 and 21:37. On 2026-12-28, prices stored at 23:57 had none.
-  That is one evening each. A later start, for example 23:30, changes decision 0010 and needs the user: the time in
-  `ops/launchd/com.fathom.nightly-prices.plist` and in its test, then remove the job and run `make nightly-install`.
+- Nightly job: when Yahoo finishes correcting was timed on one evening only, 2026-12-29 (between 21:22 and 21:37).
+  Whether 23:30 or 07:30 gives a complete run is unknown until the first ones have run. A refused price is named, the
+  run counts as failed, and the next run asks again.
+- The schedule follows the Mac's clock, which has to be on New York time.
 - Nightly job: the containers restart by themselves, but only once Docker Desktop runs. Whether it starts at
   login is unchecked.
 - The stopped stocks lack days that Yahoo no longer has: AES 59, TECH 58, KVUE 37, WBD 19, PSKY 19.

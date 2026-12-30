@@ -220,8 +220,8 @@ request stops there, and any later row is dropped before it reaches the database
 
 **Your nightly job says success. How do you know it worked? (hard)** "Success" means each stock has a
 complete price for the day the calendar says is due. The old version said success when it had
-received nothing. There are weak spots. A gap in the middle of the history makes that night's command end with 1, but
-only a refetch asks for the day again. A dividend whose amount Yahoo corrects later isn't noticed,
+received nothing. There are weak spots. A gap in the middle of the history makes that night's command end with 1. The
+nightly job asks for the day again for five sessions, and after that only a refetch does. A dividend whose amount Yahoo corrects later isn't noticed,
 because actions are recognised by type and date.
 
 **Between `ingest` and `check-actions`, are the adjusted prices consistent?** Not always. If a stock
@@ -239,4 +239,4 @@ For 500 stocks once a night, slower and clearer wins.
 The catch-up (plan step 8) runs these commands on the real database. The first `check-actions` will
 be slow: the old project logged splits and dividends for only 52 stocks, so most of the other
 tracked stocks will have "new" ones and get their full history downloaded again. After that, the
-nightly job (plan step 9) runs the same functions every evening.
+nightly job (plan step 9) runs the same functions after every trading day.

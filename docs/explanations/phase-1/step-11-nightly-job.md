@@ -7,14 +7,15 @@ Plan step 9 of [the Phase 1 plan](../../../plans/phase-1-import-foundations.md),
 Prices go out of date every trading day. This job brings them up to date by itself. Each run does
 four things, using the pipeline from [step 09](step-09-price-pipeline.md):
 
-1. Refresh the S&P 500 list, if it is six days old ([step 13](step-13-stopped-stocks.md)).
+1. Refresh the S&P 500 list, if it is four days old ([step 13](step-13-stopped-stocks.md)).
 2. `ingest`: store every new day, up to the last finished trading day, and correct the last five
    ([step 12](step-12-price-corrections.md)).
 3. `check-actions`: look for new splits and dividends, and correct the older prices they change.
 4. List every S&P 500 member that still has no price for the last trading day.
 
-**Installed on 2026-12-29** with `make nightly-install`, for Monday to Saturday at 19:00. Installing changes
-the Mac's own schedule, so it happens only when a person says so.
+**It runs twice for each trading day**, New York time: at 23:30 from Monday to Friday, and at 07:30 the
+morning after, Tuesday to Saturday. It was first installed on 2026-12-29 for 19:00, and installed again with
+these two times on 2026-12-30. Installing changes the Mac's own schedule, so it happens only when a person says so.
 
 To remove it:
 
@@ -75,13 +76,19 @@ crash without a time would be hard to place.
 
 ### `ops/launchd/com.fathom.nightly-prices.plist`
 
-`launchd` is the part of macOS that starts programs on a schedule. The file says: Monday to Saturday
-at 19:00, run `make nightly`, and add the output to `~/Library/Logs/fathom/nightly-prices.log`.
+`launchd` is the part of macOS that starts programs on a schedule. The file says: Monday to Friday at
+23:30, and Tuesday to Saturday at 07:30, run `make nightly`, and add the output to `~/Library/Logs/fathom/nightly-prices.log`.
 
-- **19:00**, because the market closes at 16:00 in New York and a day counts as finished two hours
-  later. The clock is the Mac's. Further west is fine. In London, 19:00 is still early afternoon in
-  New York, so each run would store the day before. That is late, but never wrong.
-- **Saturday**, to give a failed or missed Friday a second chance.
+- **23:30**, because Yahoo's first numbers aren't final. On the one evening it was measured, the last
+  corrections came between 21:22 and 21:37 (section 5).
+- **07:30 the next morning**, for whatever Yahoo corrects after 23:30. The market opens at 09:30, so the last
+  finished trading day is still an earlier one, normally the day before, and the run repeats the evening's work. Example: Merck is refused
+  on Monday at 23:30 because its open is impossible. On Tuesday at 07:30 the open is right, and Monday's price
+  is stored.
+- **Saturday but not Monday morning.** Saturday's run belongs to Friday. On Monday morning there is nothing
+  new since then.
+- **The clock is the Mac's.** launchd can't be told a time zone. This Mac is set to New York. Somewhere else the
+  job would still store only finished days, but at other hours.
 - **`caffeinate -i`** keeps the Mac from falling asleep by itself during the run. It doesn't help
   when the lid is closed.
 - **Full paths** (`/usr/bin/make`), because launchd starts programs with a very short search path.
@@ -119,11 +126,11 @@ failed on the first version: the prices stayed on two scales, 100 and 99.
 - The second, with the corrections of steps 12 and 13, took about 15 minutes, because it downloads five days for
   every stock again. No failure, no missing day, no value changed: the repair had just run. Exit code 0.
 
-**19:00 is too early for final numbers, and that is now handled.** Prices downloaded 2.6 hours after the
+**19:00 was too early for final numbers.** Prices downloaded 2.6 hours after the
 close were still changed by Yahoo later ([step 10](step-10-catch-up.md), section 5). The job now downloads
 the last five sessions again each night ([step 12](step-12-price-corrections.md)).
 
-**The first scheduled run**, 2026-12-29. It started by itself at 19:00:07 and took 9 minutes, but it wasn't a
+**The first scheduled run**, 2026-12-29, still at 19:00. It started by itself at 19:00:07 and took 9 minutes, but it wasn't a
 good run:
 
 - 496 of 512 prices were stored. The other 16 were refused, because Yahoo's opening price was outside the
@@ -134,26 +141,39 @@ good run:
 - A run by hand at 21:37 stored the 16 and changed 1,936 values that were already stored. Two new dividends
   account for some of them. Three raw closes moved by half a cent.
 
-So the schedule works, but 19:00 is too early for a complete run. A later start is proposed in STATUS.md and
-not decided.
+So the schedule worked, but 19:00 was too early for a complete run. That is why the job now has its two times.
+The change and the alternatives are in [decision 0010](../../decisions/0010-correct-recent-prices.md).
+
+**Two tests cover the new times.** One reads the printed schedule file and checks all ten entries. The other has
+a stock refused at 23:30 and shows that the run at 07:30 stores it and is a good run.
+
+**When does "it ran by itself" count?** When one of the two runs started from the schedule, ended with exit code
+0 and left every active stock up to date. Either one is enough. To check:
+
+- `~/Library/Logs/fathom/nightly-prices.log` has every run with its start time. A failed run ends with a line
+  from `make` that contains `Error`.
+- `launchctl print gui/$(id -u)/com.fathom.nightly-prices` shows how often it ran and the last exit code. That is
+  only the latest run: after a good evening and a bad morning it shows the bad one.
+- `ingestion_runs` in the database has the start time and status. Its status covers the prices, not the split
+  check, so the exit code decides.
 
 **What this doesn't prove:**
 
 - That a scheduled run can finish without a failure. None has yet. Starting the job by hand says nothing about that,
   so STATUS.md keeps this condition NOT CHECKED.
-- That Yahoo is always finished by 21:37. That is one evening.
+- That Yahoo is always finished by 23:30, or by 07:30. The correction was timed on one evening only.
 - That it survives a restart of the Mac. The containers now have a restart policy
   (`unless-stopped`), but that works only once Docker Desktop itself is running, and whether it starts
   at login is unchecked. The next good run fetches the missed days.
 
-**The job runs whatever code is checked out at 19:00** in the main folder. `make nightly-install` refuses
+**The job runs whatever code is checked out in the main folder** at 23:30 and 07:30. `make nightly-install` refuses
 to run in a worktree.
 
 ## 6. Interview defense
 
-**What if a run is missed?** Nothing special. Each stock continues from its newest stored day. There
-is one exception: if Yahoo leaves out Tuesday but has Friday, Friday becomes the newest day and Tuesday is
-never asked for again. That night fails and names the day. After that, only `refetch` can fill it.
+**What if a run is missed?** Nothing special. Each stock continues from its newest stored day. If
+Yahoo leaves out Tuesday but has Friday, that night fails and names Tuesday. Tuesday is asked for again as long as it is
+one of the last five sessions. After that, only `refetch` can fill it.
 
 **Why not skip the work when everything is up to date?** I did at first. It hid a failed split check
 behind a complete set of prices. "All rows are present" and "all rows are right" are different.

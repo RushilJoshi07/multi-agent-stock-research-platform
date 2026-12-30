@@ -132,4 +132,5 @@ price may change only on a day with a recorded split or dividend. A query looked
 
 ## 7. What comes next
 
-[Step 11](step-11-nightly-job.md) does steps 1 and 2 every evening. It doesn't refresh the member list.
+[Step 11](step-11-nightly-job.md) does steps 1 and 2 after every trading day. Since [step 13](step-13-stopped-stocks.md) it
+also refreshes the member list.

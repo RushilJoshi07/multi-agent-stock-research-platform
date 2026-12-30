@@ -131,15 +131,15 @@ broken on purpose, one at a time; a test failed for each.
 **What this doesn't prove:**
 
 - That Yahoo is finished after five trading days. Nobody publishes that.
-- How many stocks will have an impossible price at 19:00. On 8 September it was 28 of 516, 2.6 hours after
-  the close. On 29 December it was 16 of 512 at 19:00 ([step 11](step-11-nightly-job.md), section 5). Such a stock
-  is reported as missing that evening and comes in the next night.
+- How many stocks will have an impossible price at 23:30 or at 07:30, when the job runs now. On 8 September it was
+  28 of 516, 2.6 hours after the close. On 29 December it was 16 of 512 at 19:00 and none at 21:37
+  ([step 11](step-11-nightly-job.md), section 5). Such a stock is reported as missing, and the next run asks again.
 
 ## 6. Interview defense
 
-**Why not just run the job at midnight?** Yahoo might still change something, and the Mac is more likely to be
-asleep. A second look works at any hour. But the two don't exclude each other: a later start would also
-avoid most refused prices, and that change is now proposed.
+**Why not just run the job late and skip the second look?** Yahoo might still change something, and nobody
+publishes when it is finished. A second look works at any hour. The two don't exclude each other: since 30 December the
+job runs at 23:30 and again at 07:30, which should avoid most refused prices, and the second look stayed.
 
 **Doesn't rewriting stored prices break reproducibility? (hard)** Yes, for the price table alone. A decision made
 last Tuesday may have seen a volume that has changed since. That is why every changed close is logged, and why

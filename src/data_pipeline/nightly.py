@@ -1,6 +1,6 @@
-"""The nightly price job: refresh the S&P 500 list once a week, bring every ticker that still trades
-up to the last completed session, correct the last few stored days, then look for new splits and
-dividends.
+"""The nightly price job: refresh the S&P 500 list when it is four days old, bring every ticker that
+still trades up to the last completed session, correct the last few stored days, then look for new
+splits and dividends.
 
 Safe to run at any time and any number of times. It works out what is missing from the database and
 the market calendar, so a night the Mac was asleep is made up on the next run. `make nightly` runs
